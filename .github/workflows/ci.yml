@@ -58,6 +58,13 @@ jobs:
     uses: mbologna/.github/.github/workflows/docker-ci.yml@fa4608cbce429be870ae018fd43c70fcee44d110 # main
     with:
       image_name: auto-release
+      # Docker Hub too, manifest for manifest: Renovate dates the tags there
+      # (GHCR gives no dates), while pins keep pulling from ghcr.io.
+      push_to_dockerhub: true
+      # Docker Hub's short description (100 bytes at most; the repository
+      # description is longer). Each release also copies README.md there.
+      dockerhub_short_description: >-
+        Tag the next semver from Conventional Commits and publish a Release, with no release PR
       # Only release tags publish the image (auto-release dispatches
       # their build); pull requests build it without pushing.
       publish: release
