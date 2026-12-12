@@ -55,7 +55,7 @@ jobs:
       id-token: write
       attestations: write
       security-events: write
-    uses: mbologna/.github/.github/workflows/docker-ci.yml@fa4608cbce429be870ae018fd43c70fcee44d110 # main
+    uses: mbologna/.github/.github/workflows/docker-ci.yml@dd489ac73de33665b5e9ba56e8310705099e5e5c # main
     with:
       image_name: auto-release
       # Docker Hub too, manifest for manifest: Renovate dates the tags there
@@ -87,7 +87,7 @@ jobs:
     permissions:
       contents: write
       actions: write
-    uses: mbologna/.github/.github/workflows/auto-release.yml@fa4608cbce429be870ae018fd43c70fcee44d110 # main
+    uses: mbologna/.github/.github/workflows/auto-release.yml@dd489ac73de33665b5e9ba56e8310705099e5e5c # main
     with:
       strategy: conventional
       image: ghcr.io/mbologna/auto-release
