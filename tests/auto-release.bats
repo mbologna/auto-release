@@ -907,7 +907,7 @@ next_tag() {
 	[ "$status" -eq 0 ]
 	[[ "$output" == "## v1.2.4"* ]]
 	[[ "$output" == *"### Security fixes in the image"* ]]
-	[[ "$output" == *"expected to fix these findings of v1.2.3"* ]]
+	[[ "$output" == *"Rebuilding the image should fix these findings of v1.2.3:"* ]]
 	[[ "$output" == *'- [CVE-2026-5](https://nvd.nist.gov/vuln/detail/CVE-2026-5) in `curl`'* ]]
 	[[ "$output" == *'- [CVE-2026-6](https://nvd.nist.gov/vuln/detail/CVE-2026-6) in `nghttp2`'* ]]
 	[[ "$output" != *"CVE-2026-1"* ]]
@@ -1068,9 +1068,9 @@ two_images() {
 	[ "$status" -eq 0 ]
 	[[ "$output" == "## v1.2.4"* ]]
 	[[ "$output" == *"### Security fixes in the images"* ]]
-	[[ "$output" == *'packages the image `ghcr.io/example/app/worker` installs on top of its base image is expected to fix these findings of v1.2.3'* ]]
+	[[ "$output" == *'Rebuilding `ghcr.io/example/app/worker` should fix these findings of v1.2.3:'* ]]
 	[[ "$output" == *'- [CVE-2026-8](https://nvd.nist.gov/vuln/detail/CVE-2026-8) in `ffmpeg`'* ]]
-	[[ "$output" != *'the image `ghcr.io/example/app` installs'* ]]
+	[[ "$output" != *'Rebuilding `ghcr.io/example/app` should fix'* ]]
 	[[ "$output" != *"CVE-2026-1"* ]]
 	grep -qx ghcr.io/example/app:1.2.3 "$TRIVY_LOG"
 	grep -qx ghcr.io/example/app/worker:1.2.3 "$TRIVY_LOG"
@@ -1085,7 +1085,7 @@ two_images() {
 	run --separate-stderr "$AUTO_RELEASE" plan
 	[ "$status" -eq 0 ]
 	[[ "$output" == "## v1.2.4"* ]]
-	[[ "$output" == *'the image `ghcr.io/example/app` installs on top of its base image is expected to fix these findings of v1.2.3:'*'- [CVE-2026-5](https://nvd.nist.gov/vuln/detail/CVE-2026-5) in `curl`'*'the image `ghcr.io/example/app/worker` installs'*'- [CVE-2026-8](https://nvd.nist.gov/vuln/detail/CVE-2026-8) in `ffmpeg`'* ]]
+	[[ "$output" == *'Rebuilding `ghcr.io/example/app` should fix these findings of v1.2.3:'*'- [CVE-2026-5](https://nvd.nist.gov/vuln/detail/CVE-2026-5) in `curl`'*'Rebuilding `ghcr.io/example/app/worker` should fix'*'- [CVE-2026-8](https://nvd.nist.gov/vuln/detail/CVE-2026-8) in `ffmpeg`'* ]]
 }
 
 @test "rebuild: several images without findings a rebuild fixes do not release" {
@@ -1125,7 +1125,7 @@ two_images() {
 	[[ "$stderr" == *"worker/Dockerfile, which ghcr.io/example/app/worker is built from, is not in v1.2.3; skipping ghcr.io/example/app/worker"* ]]
 	[[ "$output" == "## v1.2.4"* ]]
 	[[ "$output" == *"### Security fixes in the images"* ]]
-	[[ "$output" == *'the image `ghcr.io/example/app` installs'* ]]
+	[[ "$output" == *'Rebuilding `ghcr.io/example/app` should fix'* ]]
 	! grep -q worker "$TRIVY_LOG"
 }
 
