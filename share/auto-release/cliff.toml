@@ -19,9 +19,10 @@ body = """
 {%- macro dependency_subject(commit) -%}
 {{ commit.message | split(pat="\n") | first | trim | replace(from=" (major)", to="") | replace(from=" (minor)", to="") | replace(from=" (patch)", to="") }}
 {%- endmacro -%}
-{#- One line per dependency: the updates of one dependency ("update X from
-    A to B"), or repeated subjects such as a Renovate group's, merge into
-    one line from the oldest version to the newest, with every commit. -#}
+{#- One line per dependency, in Dependencies and Security: the updates of
+    one dependency ("update X from A to B"), or repeated subjects such as a
+    Renovate group's, merge into one line from the oldest version to the
+    newest, with every commit. -#}
 {%- macro dependencies(commits) -%}
 {%- set_global seen = [] -%}
 {%- for commit in commits -%}
@@ -68,7 +69,7 @@ body = """
 {% endif -%}
 {% for group, commits in commits | group_by(attribute="group") %}
 ### {{ group | striptags | trim }}
-{% if group is containing("Dependencies") %}{{ self::dependencies(commits=commits) }}{% else %}
+{% if group is containing("Dependencies") or group is containing("Security") %}{{ self::dependencies(commits=commits) }}{% else %}
 {%- for commit in commits %}
 {{ self::line(commit=commit) }}
 {%- endfor %}{% endif %}

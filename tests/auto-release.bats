@@ -419,6 +419,17 @@ next_tag() {
 	printf '%s\n' "$output" | grep -qxF -- "- name the limit ($(link 0))"
 }
 
+@test "notes: security updates of one dependency merge into one line too" {
+	git tag v1.2.3
+	commit "fix(security): update node-forge from 1.4.3 to 1.4.4 (patch)"
+	commit "fix(security): update node-forge from 1.4.4 to 1.4.5 (patch)"
+	run --separate-stderr "$AUTO_RELEASE" plan
+	[ "$status" -eq 0 ]
+	notes=$(printf '%s\n' "$output" | sed -E 's/ \([0-9a-f]{7}(, [0-9a-f]{7})*\)$//')
+	[ "$(printf '%s\n' "$notes" | sed -n '/^### Security/,$p')" = "$(printf '%s\n' '### Security' '' '- update node-forge from 1.4.3 to 1.4.5')" ]
+	printf '%s\n' "$output" | grep -qE '^- update node-forge from 1.4.3 to 1.4.5 \([0-9a-f]{7}, [0-9a-f]{7}\)$'
+}
+
 @test "notes: a BREAKING CHANGE footer wrapped over several lines stays whole" {
 	git tag v1.2.3
 	commit "$(printf 'feat!: serve the feeds on their own host\n\nBREAKING CHANGE: the feeds move to feeds.example.com; old URLs\nredirect for a month, then return 404.')"
