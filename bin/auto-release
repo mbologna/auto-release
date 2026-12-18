@@ -733,11 +733,11 @@ rebuild_fixes_cves() {
 		log "Fresh rebuild check: $1 is $(age_days "$age") days old and a rebuild of $ref should fix $(printf '%s\n' "$added" | grep -c .) findings"
 		rebuilt=$(printf '%s\n%s' "$rebuilt" "$ref")
 		if [ "$named" = true ]; then
-			what="the image \`$ref\`"
+			what="\`$ref\`"
 		else
 			what="the image"
 		fi
-		note=$(printf '%s\n\nA fresh build of the packages %s installs on top of its base image is expected to fix these findings of %s:\n\n%s' \
+		note=$(printf '%s\n\nRebuilding %s should fix these findings of %s:\n\n%s' \
 			"$note" "$what" "$1" "$(printf '%s\n' "$added" | vuln_list)")
 	done 3<<-EOF
 		$targets
