@@ -376,7 +376,25 @@ base_image_fixes_cves() {
 		[ -z "$fixed" ] || all_fixed=$(printf '%s\n%s' "$all_fixed" "$fixed")
 	done
 	[ -n "$all_fixed" ] || return 1
-	SECURITY_NOTE=$(printf '%s\n' "$all_fixed" | grep . | sort -u | awk '{printf "- %s in `%s`\n", $1, $2}')
+	SECURITY_NOTE=$(printf '%s\n' "$all_fixed" | vuln_list)
+}
+
+# Reads "ID package" findings on stdin and prints the notes' list: one line
+# per advisory with every package it affects, so a glibc fix reads as one
+# line, not one per libc package. CVE and GHSA IDs link to NVD and GitHub's
+# advisory database; others (openSUSE-SU, DSA) have no stable page to link.
+vuln_list() {
+	grep . | LC_ALL=C sort -u | awk '
+	function flush() {
+		if (id == "") return
+		label = id
+		if (id ~ /^CVE-[0-9]+-[0-9]+$/) label = "[" id "](https://nvd.nist.gov/vuln/detail/" id ")"
+		else if (id ~ /^GHSA-/) label = "[" id "](https://github.com/advisories/" id ")"
+		print "- " label " in " pkgs
+	}
+	$1 != id { flush(); id = $1; pkgs = "" }
+	{ pkgs = pkgs (pkgs == "" ? "" : ", ") "`" $2 "`" }
+	END { flush() }'
 }
 
 # A variable holding a number of days, as a plain number: whole_days NAME DEFAULT.
@@ -521,7 +539,97 @@ maintenance_due() {
 		return 1
 	fi
 	log "Maintenance release: $1 is $(age_days "$age") days old and runtime inputs changed"
-	MAINTENANCE_NOTE=$(printf '%s\n' "$changed" | sort -u | awk '{printf "- `%s`\n", $0}')
+	MAINTENANCE_NOTE=$(maintenance_note "$1" "$changed")
+}
+
+# The maintenance section's list: each changed runtime input, with the
+# package versions it moved when auto-release can read its format. The lock
+# file refreshes behind most of those changes are left out of the notes, so
+# this list is the only place the release says what it ships.
+maintenance_note() {
+	printf '%s\n' "$2" | sort -u | while IFS= read -r file; do
+		if ! changes=$(runtime_changes "$file" "$1"); then
+			printf '%s\n' "- \`$file\`"
+		elif [ -z "$changes" ]; then
+			printf '%s\n' "- \`$file\` (no version changed)"
+		else
+			printf '%s\n' "- \`$file\`"
+			printf '%s\n' "$changes" | sed 's/^/  - /'
+		fi
+	done
+}
+
+# The packages a runtime input pins at a revision, "name version" per line;
+# nothing when the file did not exist there. Fails for a format it cannot
+# read: one it has no parser for, or a file that does not parse.
+runtime_versions() {
+	case ${1##*/} in
+	uv.lock | poetry.lock | requirements*.txt | package-lock.json | composer.lock | go.mod) ;;
+	*) return 1 ;;
+	esac
+	git cat-file -e "$2:$1" 2>/dev/null || return 0
+	git show "$2:$1" | case ${1##*/} in
+	uv.lock | poetry.lock)
+		# The name and version lines that open each [[package]] table.
+		awk '/^\[\[package\]\]/ { in_package = 1; name = ""; next }
+			/^\[/ { in_package = 0 }
+			in_package && /^name = "/ { name = $0; sub(/^name = "/, "", name); sub(/".*/, "", name) }
+			in_package && /^version = "/ && name != "" {
+				version = $0; sub(/^version = "/, "", version); sub(/".*/, "", version)
+				print name, version
+			}'
+		;;
+	requirements*.txt)
+		# name[extras]==version, before any marker, hash or comment.
+		awk '/^[A-Za-z0-9]/ && /==/ {
+				line = $0; sub(/[ \t]*[;#\\].*/, "", line)
+				split(line, part, "==")
+				name = part[1]; sub(/\[.*/, "", name); gsub(/[ \t]/, "", name)
+				version = part[2]; gsub(/[ \t]/, "", version)
+				if (name != "" && version != "") print name, version
+			}'
+		;;
+	package-lock.json)
+		jq -r '(.packages // error("no packages")) | to_entries[]
+			| select(.key != "" and .value.version != null)
+			| "\(.key | sub("^.*node_modules/"; "")) \(.value.version)"'
+		;;
+	composer.lock)
+		jq -r '(.packages // error("no packages"))[] | "\(.name) \(.version)"'
+		;;
+	go.mod)
+		awk '$1 == "require" && $2 == "(" { block = 1; next }
+			block && $1 == ")" { block = 0; next }
+			$1 == "require" && NF >= 3 { print $2, $3; next }
+			block && NF >= 2 && $1 !~ /^\/\// { print $1, $2 }'
+		;;
+	esac
+}
+
+# The version changes of a runtime input between a tag and HEAD, one per
+# line and sorted by name: "name from A to B", "name A (added)" or "name A
+# (removed)". A package locked at several versions shows them all. At most
+# 30 lines, then a count of the rest. Fails when runtime_versions does.
+runtime_changes() {
+	old=$(mktemp) new=$(mktemp)
+	if ! runtime_versions "$1" "$2" >"$old" || ! runtime_versions "$1" HEAD >"$new"; then
+		rm -f "$old" "$new"
+		return 1
+	fi
+	LC_ALL=C sort -u -o "$old" "$old"
+	LC_ALL=C sort -u -o "$new" "$new"
+	# An explicit if: busybox awk creates old[$1] before it evaluates the
+	# right-hand side of old[$1] = ($1 in old) ? ...
+	awk 'FILENAME == ARGV[1] { if ($1 in old) old[$1] = old[$1] ", " $2; else old[$1] = $2; next }
+		{ if ($1 in new) new[$1] = new[$1] ", " $2; else new[$1] = $2 }
+		END {
+			for (name in old) if (!(name in new)) print name " " old[name] " (removed)"
+			for (name in new) {
+				if (!(name in old)) print name " " new[name] " (added)"
+				else if (old[name] != new[name]) print name " from " old[name] " to " new[name]
+			}
+		}' "$old" "$new" | LC_ALL=C sort | awk 'NR <= 30 { print } END { if (NR > 30) print "… and " NR - 30 " more" }'
+	rm -f "$old" "$new"
 }
 
 # When a tag was made: the tagger date of an annotated tag, which auto-release
@@ -630,7 +738,7 @@ rebuild_fixes_cves() {
 			what="the image"
 		fi
 		note=$(printf '%s\n\nA fresh build of the packages %s installs on top of its base image is expected to fix these findings of %s:\n\n%s' \
-			"$note" "$what" "$1" "$(printf '%s\n' "$added" | awk '{printf "- %s in `%s`\n", $1, $2}')")
+			"$note" "$what" "$1" "$(printf '%s\n' "$added" | vuln_list)")
 	done 3<<-EOF
 		$targets
 	EOF
@@ -856,7 +964,7 @@ plan() {
 			printf '%s\n\n' "$REBUILD_NOTE"
 		fi
 		if [ -n "$MAINTENANCE_NOTE" ]; then
-			printf '### Maintenance release\n\nRuntime inputs changed since %s:\n\n%s\n\n' "$LATEST_TAG" "$MAINTENANCE_NOTE"
+			printf '### Maintenance release\n\nNo feature or fix since %s. This release ships these dependency updates:\n\n%s\n\n' "$LATEST_TAG" "$MAINTENANCE_NOTE"
 		fi
 		if [ -n "${AUTO_RELEASE_BASE_IMAGE_PATTERN:-}" ] && [ -f Dockerfile ]; then
 			base=$(grep -E "$AUTO_RELEASE_BASE_IMAGE_PATTERN" Dockerfile || true)

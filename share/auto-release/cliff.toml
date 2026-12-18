@@ -7,11 +7,58 @@
 [changelog]
 # Groups sort by name, so each starts with a hidden order number.
 body = """
-{%- macro line(commit) -%}
+{%- macro link(commit) -%}
 {%- set commit_url = get_env(name="AUTO_RELEASE_COMMIT_URL", default="") -%}
-- {% if commit.scope and commit.scope not in ["deps", "security"] %}**{{ commit.scope }}:** {% endif %}{{ commit.message | split(pat="\n") | first | trim }} \
-{%- if commit_url %} ([{{ commit.id | truncate(length=7, end="") }}]({{ commit_url }}{{ commit.id }})) \
-{%- else %} ({{ commit.id | truncate(length=7, end="") }}){% endif %}
+{%- if commit_url %}[{{ commit.id | truncate(length=7, end="") }}]({{ commit_url }}{{ commit.id }}){% else %}{{ commit.id | truncate(length=7, end="") }}{% endif -%}
+{%- endmacro -%}
+{%- macro line(commit) -%}
+- {% if commit.scope and commit.scope not in ["deps", "security"] %}**{{ commit.scope }}:** {% endif %}{{ commit.message | split(pat="\n") | first | trim }} ({{ self::link(commit=commit) }})
+{%- endmacro -%}
+{#- The subject of a dependency update, without the update type Renovate
+    adds ("(minor)"): the versions show it, and hand-written updates lack it. -#}
+{%- macro dependency_subject(commit) -%}
+{{ commit.message | split(pat="\n") | first | trim | replace(from=" (major)", to="") | replace(from=" (minor)", to="") | replace(from=" (patch)", to="") }}
+{%- endmacro -%}
+{#- One line per dependency, in Dependencies and Security: the updates of
+    one dependency ("update X from A to B"), or repeated subjects such as a
+    Renovate group's, merge into one line from the oldest version to the
+    newest, with every commit. -#}
+{%- macro dependencies(commits) -%}
+{%- set_global seen = [] -%}
+{%- for commit in commits -%}
+{%- set subject = self::dependency_subject(commit=commit) -%}
+{%- set key = subject | split(pat=" from ") | first -%}
+{%- if key not in seen -%}
+{%- set_global seen = seen | concat(with=key) -%}
+{%- set_global oldest = subject -%}
+{%- for other in commits -%}
+{%- set other_subject = self::dependency_subject(commit=other) -%}
+{%- if other_subject | split(pat=" from ") | first == key -%}
+{%- set_global oldest = other_subject -%}
+{%- endif -%}
+{%- endfor -%}
+{%- if subject is containing(" from ") and subject is containing(" to ") and oldest is containing(" from ") -%}
+{%- set from_version = oldest | split(pat=" from ") | last | split(pat=" to ") | first -%}
+{%- set to_version = subject | split(pat=" to ") | last -%}
+{%- set subject = key ~ " from " ~ from_version ~ " to " ~ to_version -%}
+{%- endif -%}
+{%- set_global links = [] -%}
+{%- for other in commits -%}
+{%- set other_subject = self::dependency_subject(commit=other) -%}
+{%- if other_subject | split(pat=" from ") | first == key -%}
+{%- set_global links = links | concat(with=other.id) -%}
+{%- endif -%}
+{%- endfor %}
+- {{ subject }} (
+{%- for other in commits -%}
+{%- if other.id in links -%}
+{%- if other.id != links | first %}, {% endif -%}
+{{ self::link(commit=other) }}
+{%- endif -%}
+{%- endfor -%}
+)
+{%- endif -%}
+{%- endfor -%}
 {%- endmacro -%}
 {%- set breaking = commits | filter(attribute="breaking", value=true) -%}
 {%- if breaking %}
@@ -22,9 +69,10 @@ body = """
 {% endif -%}
 {% for group, commits in commits | group_by(attribute="group") %}
 ### {{ group | striptags | trim }}
-{% for commit in commits %}
+{% if group is containing("Dependencies") or group is containing("Security") %}{{ self::dependencies(commits=commits) }}{% else %}
+{%- for commit in commits %}
 {{ self::line(commit=commit) }}
-{%- endfor %}
+{%- endfor %}{% endif %}
 {% endfor %}
 """
 trim = true
