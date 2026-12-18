@@ -105,6 +105,21 @@ old_tag() {
 	GIT_COMMITTER_DATE="$(($(date +%s) - ${2:-8} * 86400)) +0000" git tag -a -m "$1" "$1"
 }
 
+# Writes a uv.lock with one [[package]] table per "name version" pair, the
+# way uv lays them out, and stages it.
+uv_lock() {
+	{
+		printf 'version = 1\nrequires-python = ">=3.15"\n'
+		while [ $# -gt 1 ]; do
+			printf '\n[[package]]\nname = "%s"\nversion = "%s"\nsource = { registry = "https://pypi.org/simple" }\n' "$1" "$2"
+			printf 'dependencies = [\n    { name = "idna" },\n]\n'
+			printf '\n[package.optional-dependencies]\nsocks = [\n    { name = "pysocks" },\n]\n'
+			shift 2
+		done
+	} >uv.lock
+	git add uv.lock
+}
+
 # Runs plan and leaves the proposed tag (or "none") in $next.
 next_tag() {
 	run --separate-stderr "$AUTO_RELEASE" plan
@@ -1096,8 +1111,11 @@ two_images() {
 
 @test "maintenance: a runtime change at the threshold releases a patch, listing the updates" {
 	export AUTO_RELEASE_STRATEGY=conventional
+	uv_lock requests 2.32.0
+	commit "chore: lock the dependencies"
 	old_tag v1.2.3 7
-	touch_commit "chore(deps): update requests from 2.32.0 to 2.33.0" uv.lock pyproject.toml
+	uv_lock requests 2.33.0
+	touch_commit "chore(deps): update requests from 2.32.0 to 2.33.0" pyproject.toml
 	touch_commit "chore(deps): update python from 3.15.0 to 3.15.1" Dockerfile
 	touch_commit "ci: cache the virtualenv" .gitlab-ci.yml
 	run --separate-stderr "$AUTO_RELEASE" plan
@@ -1111,11 +1129,12 @@ two_images() {
 
 			### Maintenance release
 
-			Runtime inputs changed since v1.2.3:
+			No feature or fix since v1.2.3. This release ships these dependency updates:
 
 			- `Dockerfile`
 			- `pyproject.toml`
 			- `uv.lock`
+			  - requests from 2.32.0 to 2.33.0
 
 			### Dependencies
 
@@ -1139,6 +1158,111 @@ two_images() {
 	[ "$next" = v1.3.0 ]
 	[[ "$output" != *"Maintenance release"* ]]
 	[[ "$output" == *"update requests from 2.32.0 to 2.33.0"* ]]
+}
+
+# The maintenance section of the plan in $output: its list, without the
+# heading and the sentence before it.
+maintenance_list() {
+	printf '%s\n' "$output" | awk '/^### Maintenance release/ { on = 1; next } on && /^### / { exit } on && /^ *- /'
+}
+
+@test "maintenance: uv.lock and requirements files list each version change" {
+	export AUTO_RELEASE_STRATEGY=conventional
+	uv_lock certifi 2026.1.1 httpx 2.16.2 httpx 2.17.0 idna 3.20 pysocks 1.7.1
+	printf '%s\n' '# uv, hash-checked' 'uv==0.13.9 \' '    --hash=sha256:aaaa' \
+		'requests[socks] == 2.32.0 ; python_version >= "3.15"' >requirements-uv.txt
+	git add requirements-uv.txt
+	commit "chore: lock the dependencies"
+	old_tag v1.2.3 7
+	uv_lock httpx 2.18.0 httpx 2.19.0 idna 3.21 pysocks 1.7.1 urllib3 2.6.0
+	printf '%s\n' '# uv, hash-checked' 'uv==0.13.13 \' '    --hash=sha256:bbbb' \
+		'requests[socks] == 2.32.0 ; python_version >= "3.15"' >requirements-uv.txt
+	git add requirements-uv.txt
+	commit "chore(deps): maintain lock files"
+	run --separate-stderr "$AUTO_RELEASE" plan
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"No feature or fix since v1.2.3. This release ships these dependency updates:"* ]]
+	expected=$(
+		cat <<-'EOF'
+			- `requirements-uv.txt`
+			  - uv from 0.13.9 to 0.13.13
+			- `uv.lock`
+			  - certifi 2026.1.1 (removed)
+			  - httpx from 2.16.2, 2.17.0 to 2.18.0, 2.19.0
+			  - idna from 3.20 to 3.21
+			  - urllib3 2.6.0 (added)
+		EOF
+	)
+	[ "$(maintenance_list)" = "$expected" ]
+}
+
+@test "maintenance: package-lock.json, composer.lock and go.mod list each version change" {
+	export AUTO_RELEASE_STRATEGY=conventional
+	npm_lock() {
+		printf '{"lockfileVersion": 3, "packages": {"": {"name": "app", "version": "1.0.0"},
+			"node_modules/express": {"version": "%s"},
+			"node_modules/express/node_modules/qs": {"version": "%s"}}}\n' "$1" "$2" >package-lock.json
+	}
+	composer_lock() {
+		printf '{"packages": [{"name": "monolog/monolog", "version": "%s"}],
+			"packages-dev": [{"name": "phpunit/phpunit", "version": "%s"}]}\n' "$1" "$2" >composer.lock
+	}
+	go_mod() {
+		printf 'module example.com/app\n\ngo 1.25\n\nrequire github.com/spf13/cobra v1.9.1\n\nrequire (\n\tgolang.org/x/net %s\n\tgolang.org/x/text v0.25.0 // indirect\n)\n' "$1" >go.mod
+		echo "$1" >>go.sum
+	}
+	npm_lock 5.1.0 6.13.0
+	composer_lock 3.8.0 11.0.0
+	go_mod v0.40.0
+	git add package-lock.json composer.lock go.mod go.sum
+	commit "chore: lock the dependencies"
+	old_tag v1.2.3 7
+	npm_lock 5.2.0 6.14.0
+	composer_lock 3.9.0 12.0.0
+	go_mod v0.41.0
+	git add package-lock.json composer.lock go.mod go.sum
+	commit "chore(deps): maintain lock files"
+	run --separate-stderr "$AUTO_RELEASE" plan
+	[ "$status" -eq 0 ]
+	expected=$(
+		cat <<-'EOF'
+			- `composer.lock`
+			  - monolog/monolog from 3.8.0 to 3.9.0
+			- `go.mod`
+			  - golang.org/x/net from v0.40.0 to v0.41.0
+			- `go.sum`
+			- `package-lock.json`
+			  - express from 5.1.0 to 5.2.0
+			  - qs from 6.13.0 to 6.14.0
+		EOF
+	)
+	[ "$(maintenance_list)" = "$expected" ]
+}
+
+@test "maintenance: a long list stops at 30, a file that does not parse is listed alone" {
+	export AUTO_RELEASE_STRATEGY=conventional
+	set --
+	for i in $(seq 10 44); do set -- "$@" "pkg$i" 1.0.0; done
+	uv_lock "$@"
+	echo '{"packages": {}}' >package-lock.json
+	printf '%s\n' 'flask==3.1.0 \' '    --hash=sha256:aaaa' >requirements.txt
+	git add package-lock.json requirements.txt
+	commit "chore: lock the dependencies"
+	old_tag v1.2.3 7
+	set --
+	for i in $(seq 10 44); do set -- "$@" "pkg$i" 1.0.1; done
+	uv_lock "$@"
+	echo '{"packages": {' >package-lock.json
+	printf '%s\n' 'flask==3.1.0 \' '    --hash=sha256:bbbb' >requirements.txt
+	git add package-lock.json requirements.txt
+	commit "chore(deps): maintain lock files"
+	run --separate-stderr "$AUTO_RELEASE" plan
+	[ "$status" -eq 0 ]
+	list=$(maintenance_list)
+	[ "$(printf '%s\n' "$list" | sed -n 1,2p)" = "$(printf '%s\n' '- `package-lock.json`' '- `requirements.txt` (no version changed)')" ]
+	[ "$(printf '%s\n' "$list" | sed -n 3p)" = '- `uv.lock`' ]
+	[ "$(printf '%s\n' "$list" | grep -c '^  - pkg[0-9]* from 1.0.0 to 1.0.1$')" -eq 30 ]
+	[ "$(printf '%s\n' "$list" | sed -n '4p;33p;$p')" = "$(printf '%s\n' '  - pkg10 from 1.0.0 to 1.0.1' '  - pkg39 from 1.0.0 to 1.0.1' '  - … and 5 more')" ]
 }
 
 @test "maintenance: patterns match file names in any directory, AUTO_RELEASE_RUNTIME_PATHS replaces them" {

@@ -46,8 +46,14 @@ Some releases start with a section that does not come from the commits:
 - A fresh rebuild lists, in the same section, the findings of the last release's image that
   a fresh build is expected to fix. With `AUTO_RELEASE_IMAGES` the section is "Security fixes
   in the images", and each image with such findings gets its own list under its name.
-- A maintenance release starts with "Maintenance release" and the runtime inputs that
-  changed since the last tag. Its `chore(deps)` commits appear under Dependencies as usual.
+- A maintenance release starts with "Maintenance release" and lists the runtime inputs
+  (`AUTO_RELEASE_RUNTIME_PATHS`) that changed since the last tag. Under each file it can
+  read, it lists the package versions that changed ("cryptography from 50.0.2 to 51.0.1",
+  "(added)", "(removed)"), at most 30 per file. Those files are `uv.lock`, `poetry.lock`,
+  `requirements*.txt`, `package-lock.json`, `composer.lock` (without `packages-dev`) and
+  `go.mod`. Other files, and files that do not parse, are listed by name only. This list
+  matters because the lock-file refreshes behind most of these changes are left out of
+  the notes. The release's `chore(deps)` commits still appear under Dependencies.
 - When `AUTO_RELEASE_BASE_IMAGE_PATTERN` is set, the matching lines of the root
   `Dockerfile` follow under "Base image", in every release.
 
