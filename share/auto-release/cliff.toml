@@ -14,46 +14,73 @@ body = """
 {%- macro line(commit) -%}
 - {% if commit.scope and commit.scope not in ["deps", "security"] %}**{{ commit.scope }}:** {% endif %}{{ commit.message | split(pat="\n") | first | trim }} ({{ self::link(commit=commit) }})
 {%- endmacro -%}
-{#- The subject of a dependency update, without the update type Renovate
-    adds ("(minor)"): the versions show it, and hand-written updates lack it. -#}
-{%- macro dependency_subject(commit) -%}
-{{ commit.message | split(pat="\n") | first | trim | replace(from=" (major)", to="") | replace(from=" (minor)", to="") | replace(from=" (patch)", to="") }}
+{%- macro lines(commits) -%}
+{%- for commit in commits %}
+{{ self::line(commit=commit) }}
+{%- endfor -%}
 {%- endmacro -%}
-{#- One line per dependency, in Dependencies and Security: the updates of
-    one dependency ("update X from A to B"), or repeated subjects such as a
-    Renovate group's, merge into one line from the oldest version to the
-    newest, with every commit. -#}
+{#- An update's subject without the update type Renovate adds ("(minor)"):
+    the versions show it, and hand-written updates lack it. -#}
+{%- macro clean(text) -%}
+{{ text | trim | replace(from=" (major)", to="") | replace(from=" (minor)", to="") | replace(from=" (patch)", to="") }}
+{%- endmacro -%}
+{#- One line per dependency, in Dependencies and Security. A Renovate group
+    commit ("update dependencies (maintenance)") counts as the updates its
+    body lists, one "- X from A to B" line each, digest pins left out like
+    their own commits. The updates of one dependency ("update X from A to
+    B"), or repeated subjects, merge into one line from the oldest version
+    to the newest, with every commit. Items are "subject ‖ commit id". -#}
 {%- macro dependencies(commits) -%}
-{%- set_global seen = [] -%}
+{%- set_global items = [] -%}
 {%- for commit in commits -%}
-{%- set subject = self::dependency_subject(commit=commit) -%}
+{%- set first_line = commit.message | split(pat="\n") | first -%}
+{%- set subject = self::clean(text=first_line) -%}
+{%- set_global listed = false -%}
+{%- if not subject is containing(" from ") -%}
+{%- set body = commit.body | default(value="") -%}
+{%- for body_line in body | split(pat="\n") -%}
+{%- set entry = body_line | trim -%}
+{%- if entry is starting_with("- ") and entry is containing(" from ") and entry is containing(" to ") -%}
+{%- set_global listed = true -%}
+{%- if not entry is ending_with("(digest)") -%}
+{%- set update = entry | trim_start_matches(pat="- ") -%}
+{%- set update = self::clean(text=update) -%}
+{%- set_global items = items | concat(with="update " ~ update ~ " ‖ " ~ commit.id) -%}
+{%- endif -%}
+{%- endif -%}
+{%- endfor -%}
+{%- endif -%}
+{%- if not listed -%}
+{%- set_global items = items | concat(with=subject ~ " ‖ " ~ commit.id) -%}
+{%- endif -%}
+{%- endfor -%}
+{%- set_global seen = [] -%}
+{%- for item in items -%}
+{%- set subject = item | split(pat=" ‖ ") | first -%}
 {%- set key = subject | split(pat=" from ") | first -%}
 {%- if key not in seen -%}
 {%- set_global seen = seen | concat(with=key) -%}
 {%- set_global oldest = subject -%}
-{%- for other in commits -%}
-{%- set other_subject = self::dependency_subject(commit=other) -%}
+{%- set_global ids = [] -%}
+{%- for other in items -%}
+{%- set other_subject = other | split(pat=" ‖ ") | first -%}
 {%- if other_subject | split(pat=" from ") | first == key -%}
 {%- set_global oldest = other_subject -%}
+{%- set_global ids = ids | concat(with=other | split(pat=" ‖ ") | last) -%}
 {%- endif -%}
 {%- endfor -%}
 {%- if subject is containing(" from ") and subject is containing(" to ") and oldest is containing(" from ") -%}
 {%- set from_version = oldest | split(pat=" from ") | last | split(pat=" to ") | first -%}
 {%- set to_version = subject | split(pat=" to ") | last -%}
 {%- set subject = key ~ " from " ~ from_version ~ " to " ~ to_version -%}
-{%- endif -%}
-{%- set_global links = [] -%}
-{%- for other in commits -%}
-{%- set other_subject = self::dependency_subject(commit=other) -%}
-{%- if other_subject | split(pat=" from ") | first == key -%}
-{%- set_global links = links | concat(with=other.id) -%}
-{%- endif -%}
-{%- endfor %}
+{%- endif %}
 - {{ subject }} (
-{%- for other in commits -%}
-{%- if other.id in links -%}
-{%- if other.id != links | first %}, {% endif -%}
-{{ self::link(commit=other) }}
+{%- set_global first_link = true -%}
+{%- for commit in commits -%}
+{%- if commit.id in ids -%}
+{%- if not first_link %}, {% endif -%}
+{%- set_global first_link = false -%}
+{{ self::link(commit=commit) }}
 {%- endif -%}
 {%- endfor -%}
 )
@@ -67,12 +94,18 @@ body = """
 - {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{% if commit.breaking_description %}{{ commit.breaking_description | replace(from="\n", to=" ") | trim }}{% else %}{{ commit.message | split(pat="\n") | first | trim }}{% endif %}
 {%- endfor %}
 {% endif -%}
+{#- A group whose commits produce no line (a Renovate group commit that
+    lists only digest pins) gets no heading. -#}
 {% for group, commits in commits | group_by(attribute="group") %}
+{%- if group is containing("Dependencies") or group is containing("Security") -%}
+{%- set group_lines = self::dependencies(commits=commits) -%}
+{%- else -%}
+{%- set group_lines = self::lines(commits=commits) -%}
+{%- endif -%}
+{%- if group_lines | trim %}
 ### {{ group | striptags | trim }}
-{% if group is containing("Dependencies") or group is containing("Security") %}{{ self::dependencies(commits=commits) }}{% else %}
-{%- for commit in commits %}
-{{ self::line(commit=commit) }}
-{%- endfor %}{% endif %}
+{{ group_lines }}
+{% endif -%}
 {% endfor %}
 """
 trim = true
@@ -107,6 +140,10 @@ commit_parsers = [
   { message = "^fix", group = "<!-- 2 -->Fixes" },
   { message = "^perf", group = "<!-- 3 -->Performance" },
   { message = "^revert", group = "<!-- 4 -->Reverts" },
+  # Documentation and CI changes reach no user: their own groups, after the
+  # rest, keep them listed without burying the changes that matter.
+  { message = "^docs(\\([^)]*\\))?!?:", group = "<!-- 7 -->Documentation" },
+  { message = "^ci(\\([^)]*\\))?!?:", group = "<!-- 8 -->CI" },
   { message = ".*", group = "<!-- 6 -->Other changes" },
 ]
 

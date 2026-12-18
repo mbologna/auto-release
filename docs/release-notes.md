@@ -18,6 +18,10 @@ Commits since the last tag are grouped, newest first within each group, in this 
 7. Dependencies: `fix(deps)`, `chore(deps)` and `build(deps)`.
 8. Other changes: everything else, including commits that do not follow Conventional
    Commits.
+9. Documentation: `docs`.
+10. CI: `ci`.
+
+Documentation and CI come last: they reach no user, but stay listed.
 
 Each line shows the scope in bold (except `deps` and `security`), the first line of the
 message and a link to the commit. The notes end with a compare link from the last tag to
@@ -29,6 +33,13 @@ newest, so a template bumped twice reads "from v2.2.1 to v2.4.2". Repeated subje
 as two Renovate group updates, also merge into one line. A merged line links to every
 commit behind it. The update type Renovate appends (`(major)`, `(minor)`, `(patch)`) is
 dropped: the versions already show it, and hand-written updates do not have one.
+
+A Renovate group commit ("update dependencies (maintenance)") counts as the updates its
+body lists, one `- <package> from <old> to <new>` line each, which the shared Renovate
+preset writes. Those updates merge with the rest, and the digest pins among them are left
+out like digest commits. A group commit without such lines (one made before the preset
+listed them) keeps its own subject; one that lists only digest pins adds no line, and a
+group with no line gets no heading.
 
 ## What the notes leave out
 
