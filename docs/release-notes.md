@@ -30,6 +30,13 @@ as two Renovate group updates, also merge into one line. A merged line links to 
 commit behind it. The update type Renovate appends (`(major)`, `(minor)`, `(patch)`) is
 dropped: the versions already show it, and hand-written updates do not have one.
 
+A Renovate group commit ("update dependencies (maintenance)") counts as the updates its
+body lists, one `- <package> from <old> to <new>` line each, which the shared Renovate
+preset writes. Those updates merge with the rest, and the digest pins among them are left
+out like digest commits. A group commit without such lines (one made before the preset
+listed them) keeps its own subject; one that lists only digest pins adds no line, and a
+group with no line gets no heading.
+
 ## What the notes leave out
 
 - Merge commits, whatever their subject: the forges title theirs `Merge branch …` or

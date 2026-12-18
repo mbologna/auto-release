@@ -430,6 +430,36 @@ next_tag() {
 	printf '%s\n' "$output" | grep -qE '^- update node-forge from 1.4.3 to 1.4.5 \([0-9a-f]{7}, [0-9a-f]{7}\)$'
 }
 
+@test "notes: a Renovate group commit counts as the updates its body lists" {
+	git tag v1.2.3
+	commit "chore(deps): update dependencies (maintenance)"
+	commit "$(printf 'chore(deps): update dependencies (maintenance)\n\n- uv from 0.13.9 to 0.13.10 (patch)\n- .github from c64d48f to 12290f8 (digest)')"
+	commit "$(printf 'chore(deps): update dependencies (maintenance)\n\n- .github from 12290f8 to aa41af6 (digest)')"
+	commit "$(printf 'chore(deps): update the toolchain\n\n- move the ruff config to pyproject.toml')"
+	commit "$(printf 'chore(deps): update dependencies (maintenance)\n\n- uv from 0.13.10 to 0.13.13 (patch)\n- ruff from 0.15.1 to 0.15.2 (patch)')"
+	run --separate-stderr "$AUTO_RELEASE" plan
+	[ "$status" -eq 0 ]
+	sha() { git rev-parse --short=7 "HEAD~$1"; }
+	expected=$(
+		printf '### Dependencies\n\n'
+		printf -- '- update uv from 0.13.9 to 0.13.13 (%s, %s)\n' "$(sha 0)" "$(sha 3)"
+		printf -- '- update ruff from 0.15.1 to 0.15.2 (%s)\n' "$(sha 0)"
+		printf -- '- update the toolchain (%s)\n' "$(sha 1)"
+		printf -- '- update dependencies (maintenance) (%s)\n' "$(sha 4)"
+	)
+	[ "$(printf '%s\n' "$output" | awk '/^### Dependencies/ { on = 1; print; next } on && /^(###|\*\*)/ { exit } on')" = "$expected" ]
+}
+
+@test "notes: a group commit that lists only digest pins leaves no Dependencies heading" {
+	git tag v1.2.3
+	commit "$(printf 'chore(deps): update dependencies (maintenance)\n\n- .github from c64d48f to 12290f8 (digest)')"
+	commit "fix: name the limit"
+	run --separate-stderr "$AUTO_RELEASE" plan
+	[ "$status" -eq 0 ]
+	[[ "$output" != *"### Dependencies"* ]]
+	[[ "$output" == *"### Fixes"* ]]
+}
+
 @test "notes: a BREAKING CHANGE footer wrapped over several lines stays whole" {
 	git tag v1.2.3
 	commit "$(printf 'feat!: serve the feeds on their own host\n\nBREAKING CHANGE: the feeds move to feeds.example.com; old URLs\nredirect for a month, then return 404.')"
