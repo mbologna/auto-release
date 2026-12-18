@@ -390,6 +390,9 @@ next_tag() {
 			### Other changes
 
 			- **core:** drop v1 config
+
+			### Documentation
+
 			- document the CLI
 		EOF
 	)
@@ -458,6 +461,39 @@ next_tag() {
 	[ "$status" -eq 0 ]
 	[[ "$output" != *"### Dependencies"* ]]
 	[[ "$output" == *"### Fixes"* ]]
+}
+
+@test "notes: documentation and CI changes come last, in their own groups" {
+	git tag v1.2.3
+	commit "ci: run the tests on pull requests"
+	commit "docs(readme): explain the flags"
+	commit "circleci: cache the virtualenv"
+	commit "refactor: split the parser"
+	commit "fix: name the limit"
+	run --separate-stderr "$AUTO_RELEASE" plan
+	[ "$status" -eq 0 ]
+	notes=$(printf '%s\n' "$output" | sed -E 's/ \([0-9a-f]{7}\)$//' | sed -n '/^### /,/^\*\*/p' | grep -v '^\*\*')
+	expected=$(
+		cat <<-'EOF'
+			### Fixes
+
+			- name the limit
+
+			### Other changes
+
+			- split the parser
+			- cache the virtualenv
+
+			### Documentation
+
+			- **readme:** explain the flags
+
+			### CI
+
+			- run the tests on pull requests
+		EOF
+	)
+	[ "$notes" = "$expected" ]
 }
 
 @test "notes: a BREAKING CHANGE footer wrapped over several lines stays whole" {
@@ -1226,7 +1262,7 @@ two_images() {
 			- update python from 3.15.0 to 3.15.1
 			- update requests from 2.32.0 to 2.33.0
 
-			### Other changes
+			### CI
 
 			- cache the virtualenv
 		EOF

@@ -140,6 +140,10 @@ commit_parsers = [
   { message = "^fix", group = "<!-- 2 -->Fixes" },
   { message = "^perf", group = "<!-- 3 -->Performance" },
   { message = "^revert", group = "<!-- 4 -->Reverts" },
+  # Documentation and CI changes reach no user: their own groups, after the
+  # rest, keep them listed without burying the changes that matter.
+  { message = "^docs(\\([^)]*\\))?!?:", group = "<!-- 7 -->Documentation" },
+  { message = "^ci(\\([^)]*\\))?!?:", group = "<!-- 8 -->CI" },
   { message = ".*", group = "<!-- 6 -->Other changes" },
 ]
 

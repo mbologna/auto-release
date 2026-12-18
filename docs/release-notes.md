@@ -18,6 +18,10 @@ Commits since the last tag are grouped, newest first within each group, in this 
 7. Dependencies: `fix(deps)`, `chore(deps)` and `build(deps)`.
 8. Other changes: everything else, including commits that do not follow Conventional
    Commits.
+9. Documentation: `docs`.
+10. CI: `ci`.
+
+Documentation and CI come last: they reach no user, but stay listed.
 
 Each line shows the scope in bold (except `deps` and `security`), the first line of the
 message and a link to the commit. The notes end with a compare link from the last tag to
