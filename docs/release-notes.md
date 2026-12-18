@@ -23,6 +23,13 @@ Each line shows the scope in bold (except `deps` and `security`), the first line
 message and a link to the commit. The notes end with a compare link from the last tag to
 the new one.
 
+Dependencies has one line per dependency. Updates of the same dependency ("update X from
+A to B") merge into one line that goes from the oldest version to the newest, so a
+template bumped twice reads "from v2.2.1 to v2.4.2". Repeated subjects, such as two
+Renovate group updates, also merge into one line. A merged line links to every commit
+behind it. The update type Renovate appends (`(major)`, `(minor)`, `(patch)`) is dropped:
+the versions already show it, and hand-written updates do not have one.
+
 ## What the notes leave out
 
 - Merge commits, whatever their subject: the forges title theirs `Merge branch …` or

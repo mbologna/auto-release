@@ -396,6 +396,29 @@ next_tag() {
 	[ "$notes" = "$expected" ]
 }
 
+@test "notes: the updates of one dependency merge into one line, with every commit" {
+	export GITHUB_ACTIONS=true GITHUB_REPOSITORY=example/app GITHUB_TOKEN=secret
+	git tag v1.2.3
+	commit "chore(deps): update template from v2.2.1 to v2.3.0 (minor)"
+	commit "chore(deps): update dependencies (maintenance)"
+	commit "chore(deps): update ruff from 0.15.1 to 0.15.2 (patch)"
+	commit "chore(deps): update template from v2.3.0 to v2.4.2"
+	commit "chore(deps): update dependencies (maintenance)"
+	commit "fix: name the limit"
+	run --separate-stderr "$AUTO_RELEASE" plan
+	[ "$status" -eq 0 ]
+	url='https://github.com/example/app/commit/'
+	link() { sha=$(git rev-parse "HEAD~$1"); printf '[%s](%s%s)' "${sha%"${sha#???????}"}" "$url" "$sha"; }
+	expected=$(
+		printf '### Dependencies\n\n'
+		printf -- '- update dependencies (maintenance) (%s, %s)\n' "$(link 1)" "$(link 4)"
+		printf -- '- update template from v2.2.1 to v2.4.2 (%s, %s)\n' "$(link 2)" "$(link 5)"
+		printf -- '- update ruff from 0.15.1 to 0.15.2 (%s)\n' "$(link 3)"
+	)
+	[ "$(printf '%s\n' "$output" | awk '/^### Dependencies/ { on = 1; print; next } on && /^(###|\*\*)/ { exit } on')" = "$expected" ]
+	printf '%s\n' "$output" | grep -qxF -- "- name the limit ($(link 0))"
+}
+
 @test "notes: a BREAKING CHANGE footer wrapped over several lines stays whole" {
 	git tag v1.2.3
 	commit "$(printf 'feat!: serve the feeds on their own host\n\nBREAKING CHANGE: the feeds move to feeds.example.com; old URLs\nredirect for a month, then return 404.')"
