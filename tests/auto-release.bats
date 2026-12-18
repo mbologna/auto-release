@@ -666,11 +666,32 @@ next_tag() {
 	next_tag
 	[ "$next" = v1.2.4 ]
 	[[ "$output" == *"### Security fixes in the image"* ]]
-	[[ "$output" == *'- CVE-2026-1 in `openssl`'* ]]
-	[[ "$output" == *'- CVE-2026-2 in `zlib`'* ]]
+	[[ "$output" == *'- [CVE-2026-1](https://nvd.nist.gov/vuln/detail/CVE-2026-1) in `openssl`'* ]]
+	[[ "$output" == *'- [CVE-2026-2](https://nvd.nist.gov/vuln/detail/CVE-2026-2) in `zlib`'* ]]
 	[[ "$output" != *"CVE-2026-3"* ]]
 	grep -qx alpine:3.24.3 "$TRIVY_LOG"
 	grep -qx alpine:3.24.4 "$TRIVY_LOG"
+}
+
+@test "security: one line per advisory, with every package it affects" {
+	export AUTO_RELEASE_STRATEGY=security
+	export STUB_VULNS_3_24_3="CVE-2026-1 libc6;CVE-2026-1 libc-bin;openSUSE-SU-2026:22644-1 libgcc_s1;GHSA-abcd-efgh-ijkl requests lang-pkgs;CVE-2026-3 busybox"
+	export STUB_VULNS_3_24_4="CVE-2026-3 busybox"
+	dockerfile 'FROM alpine:3.24.3'
+	commit "feat: add a Dockerfile"
+	git tag v1.2.3
+	dockerfile 'FROM alpine:3.24.4'
+	commit "chore(deps): update alpine to 3.24.4"
+	run --separate-stderr "$AUTO_RELEASE" plan
+	[ "$status" -eq 0 ]
+	expected=$(
+		cat <<-'EOF'
+			- [CVE-2026-1](https://nvd.nist.gov/vuln/detail/CVE-2026-1) in `libc-bin`, `libc6`
+			- [GHSA-abcd-efgh-ijkl](https://github.com/advisories/GHSA-abcd-efgh-ijkl) in `requests`
+			- openSUSE-SU-2026:22644-1 in `libgcc_s1`
+		EOF
+	)
+	[ "$(printf '%s\n' "$output" | awk '/^### Security fixes in the image/ { on = 1; next } on && /^###/ { exit } on && /^- /')" = "$expected" ]
 }
 
 @test "security: global ARG defaults resolve in the base image reference" {
@@ -685,7 +706,7 @@ next_tag() {
 	commit "chore(deps): update example/img to abc-ls13"
 	next_tag
 	[ "$next" = v1.2.4 ]
-	[[ "$output" == *'- CVE-2026-1 in `openssl`'* ]]
+	[[ "$output" == *'- [CVE-2026-1](https://nvd.nist.gov/vuln/detail/CVE-2026-1) in `openssl`'* ]]
 	grep -qx docker.io/example/img:abc-ls12 "$TRIVY_LOG"
 	grep -qx docker.io/example/img:abc-ls13 "$TRIVY_LOG"
 }
@@ -746,7 +767,7 @@ next_tag() {
 	run --separate-stderr "$AUTO_RELEASE" plan
 	[ "$status" -eq 0 ]
 	[[ "$output" == "## v1.2.4"* ]]
-	[[ "$output" == *'- CVE-2026-1 in `openssl`'* ]]
+	[[ "$output" == *'- [CVE-2026-1](https://nvd.nist.gov/vuln/detail/CVE-2026-1) in `openssl`'* ]]
 	[[ "$output" != *"CVE-2026-2"* ]]
 	[[ "$stderr" != *"missing/Dockerfile"* ]]
 }
@@ -810,8 +831,8 @@ next_tag() {
 	[[ "$output" == "## v1.2.4"* ]]
 	[[ "$output" == *"### Security fixes in the image"* ]]
 	[[ "$output" == *"expected to fix these findings of v1.2.3"* ]]
-	[[ "$output" == *'- CVE-2026-5 in `curl`'* ]]
-	[[ "$output" == *'- CVE-2026-6 in `nghttp2`'* ]]
+	[[ "$output" == *'- [CVE-2026-5](https://nvd.nist.gov/vuln/detail/CVE-2026-5) in `curl`'* ]]
+	[[ "$output" == *'- [CVE-2026-6](https://nvd.nist.gov/vuln/detail/CVE-2026-6) in `nghttp2`'* ]]
 	[[ "$output" != *"CVE-2026-1"* ]]
 	[[ "$output" == *"No commits since v1.2.3."* ]]
 	grep -qx ghcr.io/example/app:1.2.3 "$TRIVY_LOG"
@@ -850,7 +871,7 @@ next_tag() {
 	run --separate-stderr "$AUTO_RELEASE" plan
 	[ "$status" -eq 0 ]
 	[[ "$output" == "## v1.2.4"* ]]
-	[[ "$output" == *'- CVE-2026-2 in `zlib`'* ]]
+	[[ "$output" == *'- [CVE-2026-2](https://nvd.nist.gov/vuln/detail/CVE-2026-2) in `zlib`'* ]]
 	[[ "$stderr" == *"Dockerfile upgrades its OS packages"* ]]
 	! grep -qx alpine:3.24.3 "$TRIVY_LOG"
 }
@@ -971,7 +992,7 @@ two_images() {
 	[[ "$output" == "## v1.2.4"* ]]
 	[[ "$output" == *"### Security fixes in the images"* ]]
 	[[ "$output" == *'packages the image `ghcr.io/example/app/worker` installs on top of its base image is expected to fix these findings of v1.2.3'* ]]
-	[[ "$output" == *'- CVE-2026-8 in `ffmpeg`'* ]]
+	[[ "$output" == *'- [CVE-2026-8](https://nvd.nist.gov/vuln/detail/CVE-2026-8) in `ffmpeg`'* ]]
 	[[ "$output" != *'the image `ghcr.io/example/app` installs'* ]]
 	[[ "$output" != *"CVE-2026-1"* ]]
 	grep -qx ghcr.io/example/app:1.2.3 "$TRIVY_LOG"
@@ -987,7 +1008,7 @@ two_images() {
 	run --separate-stderr "$AUTO_RELEASE" plan
 	[ "$status" -eq 0 ]
 	[[ "$output" == "## v1.2.4"* ]]
-	[[ "$output" == *'the image `ghcr.io/example/app` installs on top of its base image is expected to fix these findings of v1.2.3:'*'- CVE-2026-5 in `curl`'*'the image `ghcr.io/example/app/worker` installs'*'- CVE-2026-8 in `ffmpeg`'* ]]
+	[[ "$output" == *'the image `ghcr.io/example/app` installs on top of its base image is expected to fix these findings of v1.2.3:'*'- [CVE-2026-5](https://nvd.nist.gov/vuln/detail/CVE-2026-5) in `curl`'*'the image `ghcr.io/example/app/worker` installs'*'- [CVE-2026-8](https://nvd.nist.gov/vuln/detail/CVE-2026-8) in `ffmpeg`'* ]]
 }
 
 @test "rebuild: several images without findings a rebuild fixes do not release" {
@@ -1011,7 +1032,7 @@ two_images() {
 	[ "$status" -eq 0 ]
 	[[ "$stderr" == *"warning: cannot scan ghcr.io/example/app/worker:1.2.3; skipping ghcr.io/example/app/worker"* ]]
 	[[ "$output" == "## v1.2.4"* ]]
-	[[ "$output" == *'- CVE-2026-5 in `curl`'* ]]
+	[[ "$output" == *'- [CVE-2026-5](https://nvd.nist.gov/vuln/detail/CVE-2026-5) in `curl`'* ]]
 	[[ "$output" != *"worker"* ]]
 }
 
@@ -1069,7 +1090,7 @@ two_images() {
 	[ "$status" -eq 0 ]
 	[[ "$stderr" == *"No feat/fix/perf/revert or breaking commit since v1.2.3."* ]]
 	[[ "$output" == "## v1.2.4"* ]]
-	[[ "$output" == *'- CVE-2026-5 in `curl`'* ]]
+	[[ "$output" == *'- [CVE-2026-5](https://nvd.nist.gov/vuln/detail/CVE-2026-5) in `curl`'* ]]
 	[[ "$output" == *"update a dev tool"* ]]
 	grep -qx 'debian:13-slim@sha256:aaa' "$TRIVY_LOG"
 }

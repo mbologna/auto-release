@@ -376,7 +376,25 @@ base_image_fixes_cves() {
 		[ -z "$fixed" ] || all_fixed=$(printf '%s\n%s' "$all_fixed" "$fixed")
 	done
 	[ -n "$all_fixed" ] || return 1
-	SECURITY_NOTE=$(printf '%s\n' "$all_fixed" | grep . | sort -u | awk '{printf "- %s in `%s`\n", $1, $2}')
+	SECURITY_NOTE=$(printf '%s\n' "$all_fixed" | vuln_list)
+}
+
+# Reads "ID package" findings on stdin and prints the notes' list: one line
+# per advisory with every package it affects, so a glibc fix reads as one
+# line, not one per libc package. CVE and GHSA IDs link to NVD and GitHub's
+# advisory database; others (openSUSE-SU, DSA) have no stable page to link.
+vuln_list() {
+	grep . | LC_ALL=C sort -u | awk '
+	function flush() {
+		if (id == "") return
+		label = id
+		if (id ~ /^CVE-[0-9]+-[0-9]+$/) label = "[" id "](https://nvd.nist.gov/vuln/detail/" id ")"
+		else if (id ~ /^GHSA-/) label = "[" id "](https://github.com/advisories/" id ")"
+		print "- " label " in " pkgs
+	}
+	$1 != id { flush(); id = $1; pkgs = "" }
+	{ pkgs = pkgs (pkgs == "" ? "" : ", ") "`" $2 "`" }
+	END { flush() }'
 }
 
 # A variable holding a number of days, as a plain number: whole_days NAME DEFAULT.
@@ -720,7 +738,7 @@ rebuild_fixes_cves() {
 			what="the image"
 		fi
 		note=$(printf '%s\n\nA fresh build of the packages %s installs on top of its base image is expected to fix these findings of %s:\n\n%s' \
-			"$note" "$what" "$1" "$(printf '%s\n' "$added" | awk '{printf "- %s in `%s`\n", $1, $2}')")
+			"$note" "$what" "$1" "$(printf '%s\n' "$added" | vuln_list)")
 	done 3<<-EOF
 		$targets
 	EOF
