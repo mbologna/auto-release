@@ -205,6 +205,12 @@ a `feat` or `fix`. A `conventional` run with commits since the last tag but no `
   since the tag counts, so an update reverted before the run changes nothing. CI,
   documentation and development-tool files (`.github/`, `.gitlab-ci.yml`,
   `.pre-commit-config.yaml`) never release.
+- A version a user runs changed: a package of a lock file among the runtime inputs that
+  the project needs at run time, or a Dockerfile's base image (see
+  [release-notes.md](release-notes.md#dependencies-what-ships-once)). A change auto-release
+  cannot read as a version, such as a widened range in `pyproject.toml` or a dev package
+  in the lock, does not release on its own: until 3.0.0 it did, and the notes said only
+  "Runtime inputs changed: `Dockerfile`".
 - The last release tag is at least `AUTO_RELEASE_MAINTENANCE_DAYS` days old (default 7;
   `0` turns maintenance releases off). With weekly dependency updates that is at most one
   maintenance release a week, and a repository whose runtime inputs did not change never

@@ -5,6 +5,8 @@
 #
 #   auto-release plan       print the next version and its notes, change nothing
 #   auto-release release    plan, then push the tag and create the Release
+#   auto-release notes A B  print the notes the release from tag A to tag B gets
+#                           today (no security sections), to rewrite old Releases
 #
 # Configuration comes from the environment (CI jobs set it from their inputs):
 #   AUTO_RELEASE_STRATEGY            commits (default) | conventional | security
@@ -35,7 +37,17 @@
 #                                    directory (default Dockerfile* uv.lock
 #                                    requirements*.txt pyproject.toml package.json
 #                                    package-lock.json go.mod go.sum composer.*)
-#   AUTO_RELEASE_BASE_IMAGE_PATTERN  egrep pattern; matching Dockerfile lines go into the notes
+#   AUTO_RELEASE_BASE_IMAGE_PATTERN  egrep pattern; matching Dockerfile lines go into the
+#                                    notes when they changed since the last tag
+#   AUTO_RELEASE_DEV_DEPS            ERE matched against a dependency update's name
+#                                    ("copier/python-app-template"): matches are build or
+#                                    CI tooling and stay out of the notes (default
+#                                    ^(copier|hook|action|runner|ci)/ ; empty keeps all)
+#   AUTO_RELEASE_RELEASE_DAYS        commits, conventional: weekdays a release may be cut
+#                                    on, as date +%a names separated by spaces or commas
+#                                    (Mon); other days log and skip. Default: every day.
+#                                    Metered CI sets it so a manual run releases nothing
+#   AUTO_RELEASE_FORCE               true: release on any day despite RELEASE_DAYS
 #   AUTO_RELEASE_TOKEN               token that pushes the tag and creates the Release
 #                                    (GitHub/Forgejo fall back to GITHUB_TOKEN)
 #   AUTO_RELEASE_DISPATCH            false: do not start the tag build (GitHub/Forgejo)
@@ -237,7 +249,7 @@ version_above() {
 # conventional: only commits that change the version for a user count, the same
 # set release-please releases for. docs/chore/ci/test/refactor alone do not.
 has_releasable_commits() {
-	git log "$1..HEAD" --no-merges --format='%s%n%b' |
+	git log "$1..$TARGET" --no-merges --format='%s%n%b' |
 		grep -qE '^(feat|fix|perf|revert)(\([^)]*\))?!?:|^[a-zA-Z]+(\([^)]*\))?!:|^BREAKING[ -]CHANGE:'
 }
 
@@ -245,7 +257,7 @@ has_releasable_commits() {
 # Renovate gives its vulnerability updates: a chore(security) or build(security)
 # commit (a dev-only dependency, say) changes nothing users run.
 has_security_commits() {
-	git log "$1..HEAD" --no-merges --format='%s' | grep -qE '^fix\(security\)!?:'
+	git log "$1..$TARGET" --no-merges --format='%s' | grep -qE '^fix\(security\)!?:'
 }
 
 # Fixable HIGH/CRITICAL findings of an image as sorted "CVE package" lines,
@@ -344,13 +356,13 @@ base_image_fixes_cves() {
 	all_fixed=""
 	for df in $(dockerfiles); do
 		df=${df#./}
-		git cat-file -e "HEAD:./$df" 2>/dev/null || continue
+		git cat-file -e "$TARGET:./$df" 2>/dev/null || continue
 		if ! git cat-file -e "$1:./$df" 2>/dev/null; then
 			log "$df is new since $1: no base image to compare"
 			continue
 		fi
 		if ! old=$(git show "$1:./$df" | dockerfile_base) ||
-			! new=$(git show "HEAD:./$df" | dockerfile_base); then
+			! new=$(git show "$TARGET:./$df" | dockerfile_base); then
 			log "warning: cannot resolve the base image of $df (an ARG without a default?); skipping it"
 			continue
 		fi
@@ -492,8 +504,13 @@ DEFAULT_RUNTIME_PATHS='Dockerfile* uv.lock requirements*.txt pyproject.toml pack
 # directory, so Dockerfile* also covers tools/Dockerfile. The net change
 # counts: an update reverted before the release changed nothing.
 runtime_files() {
+	git diff --name-only "$1" "$TARGET" | runtime_paths
+}
+
+# Reads paths on stdin and prints those that are runtime inputs.
+runtime_paths() {
 	patterns=$(printf '%s\n' "${AUTO_RELEASE_RUNTIME_PATHS:-$DEFAULT_RUNTIME_PATHS}" | tr ',' ' ')
-	git diff --name-only "$1" HEAD | while IFS= read -r file; do
+	while IFS= read -r file; do
 		name=${file##*/}
 		set -f
 		for pattern in $patterns; do
@@ -511,10 +528,13 @@ runtime_files() {
 
 # Maintenance release: dependency updates (chore(deps), which release
 # nothing under conventional) still have to reach users. They do when
-# unreleased commits changed a runtime input and the last release is
+# unreleased commits changed a version a user runs (a lock file entry the
+# project needs at run time, a base image) and the last release is
 # AUTO_RELEASE_MAINTENANCE_DAYS old, so a repository whose runtime inputs
 # stand still never rebuilds, and one with weekly updates releases at most
-# once a period. Sets MAINTENANCE_NOTE.
+# once a period. A change auto-release cannot read as a version (a
+# pyproject.toml range, a Dockerfile RUN line) does not release on its own.
+# Sets MAINTENANCE.
 maintenance_due() {
 	days=$(maintenance_days)
 	if [ "$days" -eq 0 ]; then
@@ -538,25 +558,99 @@ maintenance_due() {
 		log "Maintenance release: CI minutes over budget, so it waits $slow days; $1 is $(age_days "$age") days old"
 		return 1
 	fi
+	if [ -z "$(dependency_lines "$1")" ]; then
+		log "Maintenance release: runtime inputs changed since $1, but no version a user runs did"
+		return 1
+	fi
 	log "Maintenance release: $1 is $(age_days "$age") days old and runtime inputs changed"
-	MAINTENANCE_NOTE=$(maintenance_note "$1" "$changed")
+	MAINTENANCE=true
 }
 
-# The maintenance section's list: each changed runtime input, with the
-# package versions it moved when auto-release can read its format. The lock
-# file refreshes behind most of those changes are left out of the notes, so
-# this list is the only place the release says what it ships.
-maintenance_note() {
-	printf '%s\n' "$2" | sort -u | while IFS= read -r file; do
-		if ! changes=$(runtime_changes "$file" "$1"); then
-			printf '%s\n' "- \`$file\`"
-		elif [ -z "$changes" ]; then
-			printf '%s\n' "- \`$file\` (no version changed)"
+# The versions a release ships that changed since a tag, one line each
+# ("name from A to B", "name A (added)", "name A (removed)"): the packages of
+# the lock files among the runtime inputs, and the base image of each
+# Dockerfile. Lock file refreshes are left out of the notes as commits, so
+# these lines are where a release says what it ships. Computed once.
+dependency_lines() {
+	if [ -z "${DEP_LINES_DONE:-}" ]; then
+		DEP_LINES=$(
+			runtime_files "$1" | LC_ALL=C sort -u | while IFS= read -r file; do
+				runtime_changes "$file" "$1" 2>/dev/null || true
+			done
+			base_image_changes "$1"
+		)
+		DEP_LINES=$(printf '%s\n' "$DEP_LINES" | awk 'NF && !seen[$0]++')
+		DEP_LINES_DONE=true
+	fi
+	printf '%s' "$DEP_LINES"
+}
+
+# The base image of each Dockerfile (AUTO_RELEASE_DOCKERFILES) that changed
+# since a tag: "python from 3.15.2-slim to 3.15.3-slim", or, when only its
+# digest moved, "python 3.15-slim (new upstream build)".
+base_image_changes() {
+	for df in $(dockerfiles); do
+		df=${df#./}
+		git cat-file -e "$1:./$df" 2>/dev/null || continue
+		git cat-file -e "$TARGET:./$df" 2>/dev/null || continue
+		old=$(git show "$1:./$df" | dockerfile_base 2>/dev/null) || continue
+		new=$(git show "$TARGET:./$df" | dockerfile_base 2>/dev/null) || continue
+		[ -n "$old" ] && [ -n "$new" ] && [ "$old" != "$new" ] || continue
+		old=${old%%@*} new=${new%%@*}
+		if [ "$old" = "$new" ]; then
+			name=${new##*/} version=""
+			case $name in *:*) version=" ${name#*:}" ;; esac
+			printf '%s%s (new upstream build)\n' "${name%%:*}" "$version"
+			continue
+		fi
+		old_repo=${old%:*} new_repo=${new%:*}
+		case $old in *:*) ;; *) old_repo=$old ;; esac
+		case $new in *:*) ;; *) new_repo=$new ;; esac
+		if [ "$old_repo" = "$new_repo" ] && [ "$old" != "$old_repo" ] && [ "$new" != "$new_repo" ]; then
+			printf '%s from %s to %s\n' "${new_repo##*/}" "${old##*:}" "${new##*:}"
 		else
-			printf '%s\n' "- \`$file\`"
-			printf '%s\n' "$changes" | sed 's/^/  - /'
+			printf 'base image from %s to %s\n' "$old" "$new"
 		fi
 	done
+}
+
+# Adds the dependency lines to the notes on stdin: under Dependencies, after
+# the commits' own lines, leaving out a package a commit already names, in a
+# new Dependencies section when there is none. merge_dependencies LINES.
+merge_dependencies() {
+	EXTRA=$1 awk '
+	function key(text,   part, n) {
+		text = tolower(text)
+		sub(/^- */, "", text); sub(/^update /, "", text); sub(/^dependency /, "", text)
+		sub(/ from .*/, "", text); sub(/ \(.*$/, "", text); sub(/ .*/, "", text)
+		sub(/^(docker|pip|npm|go|gem|rust|helm|node|maven|gradle|terraform|composer)\//, "", text)
+		n = split(text, part, "/")
+		return part[n]
+	}
+	BEGIN {
+		n = split(ENVIRON["EXTRA"], lines, "\n")
+		for (i = 1; i <= n; i++) if (lines[i] != "") extra_key[i] = key(lines[i])
+	}
+	{ notes[++count] = $0 }
+	/^### / { section = $0; next }
+	(section == "### Dependencies" || section == "### Security") && /^- / { named[key($0)] = 1 }
+	END {
+		add = ""
+		for (i = 1; i <= n; i++) if (lines[i] != "" && !(extra_key[i] in named)) add = add "- " lines[i] "\n"
+		if (add == "") { for (i = 1; i <= count; i++) print notes[i]; exit }
+		dep = 0
+		for (i = 1; i <= count; i++) if (notes[i] == "### Dependencies") dep = i
+		if (dep) {
+			last = dep
+			for (i = dep + 1; i <= count && notes[i] !~ /^### /; i++) if (notes[i] ~ /^- /) last = i
+			for (i = 1; i <= count; i++) { print notes[i]; if (i == last) printf "%s", add }
+			exit
+		}
+		at = 0
+		for (i = 1; i <= count; i++) if (notes[i] == "### Other changes" || notes[i] == "### Documentation") { at = i; break }
+		for (i = 1; i <= count; i++) { if (i == at) printf "### Dependencies\n\n%s\n", add; print notes[i] }
+		if (!at) { if (count && notes[count] != "") print ""; printf "### Dependencies\n\n%s", add }
+	}'
 }
 
 # The packages a runtime input pins at a revision, "name version" per line;
@@ -570,13 +664,53 @@ runtime_versions() {
 	git cat-file -e "$2:$1" 2>/dev/null || return 0
 	git show "$2:$1" | case ${1##*/} in
 	uv.lock | poetry.lock)
-		# The name and version lines that open each [[package]] table.
-		awk '/^\[\[package\]\]/ { in_package = 1; name = ""; next }
-			/^\[/ { in_package = 0 }
-			in_package && /^name = "/ { name = $0; sub(/^name = "/, "", name); sub(/".*/, "", name) }
-			in_package && /^version = "/ && name != "" {
-				version = $0; sub(/^version = "/, "", version); sub(/".*/, "", version)
-				print name, version
+		# The name and version lines that open each [[package]] table. When
+		# the lock has the project itself (source editable or virtual "."),
+		# only what it needs at run time counts: its dependencies and theirs,
+		# extras included, but not its dev groups or its own version.
+		awk 'function flush() {
+				if (name == "") return
+				n++; pn[n] = name; pv[n] = version; pd[n] = deps; pr[n] = root
+				idx[name] = idx[name] " " n
+				name = ""; version = ""; deps = ""; root = 0
+			}
+			function collect(line,   m) {
+				while (match(line, /name = "[^"]+"/)) {
+					m = substr(line, RSTART + 8, RLENGTH - 9)
+					deps = deps " " m
+					line = substr(line, RSTART + RLENGTH)
+				}
+			}
+			/^\[\[package\]\]/ { flush(); in_package = 1; table = ""; next }
+			/^\[package\.[^]]*\]/ { table = $0; next }
+			/^\[/ { flush(); in_package = 0; next }
+			!in_package { next }
+			in_list { if ($0 ~ /^\]/) { in_list = 0 } else { collect($0) }; next }
+			table == "" && /^name = "/ { name = $0; sub(/^name = "/, "", name); sub(/".*/, "", name); next }
+			table == "" && /^version = "/ { version = $0; sub(/^version = "/, "", version); sub(/".*/, "", version); next }
+			table == "" && /^source = \{ *(editable|virtual) = "\."/ { root = 1; next }
+			# Dependencies, and the extras of a dependency (not the project
+			# own extras or dev groups, read below by table name).
+			(table == "" && /^dependencies = \[/) || (table == "[package.optional-dependencies]" && !root && / = \[/) {
+				line = $0; sub(/^[^=]*= *\[/, "", line)
+				if (line ~ /\] *$/) collect(line); else { collect(line); in_list = 1 }
+				next
+			}
+			END {
+				flush()
+				roots = 0
+				for (i = 1; i <= n; i++) if (pr[i]) { roots++; queue = queue pd[i] }
+				if (!roots) { for (i = 1; i <= n; i++) if (pv[i] != "") print pn[i], pv[i]; exit }
+				while (queue != "") {
+					split(queue, q, " "); queue = ""
+					for (k in q) {
+						if (q[k] == "" || (q[k] in keep)) continue
+						keep[q[k]] = 1
+						split(idx[q[k]], ids, " ")
+						for (j in ids) if (ids[j] != "") queue = queue pd[ids[j]]
+					}
+				}
+				for (i = 1; i <= n; i++) if (!pr[i] && (pn[i] in keep) && pv[i] != "") print pn[i], pv[i]
 			}'
 		;;
 	requirements*.txt)
@@ -591,7 +725,7 @@ runtime_versions() {
 		;;
 	package-lock.json)
 		jq -r '(.packages // error("no packages")) | to_entries[]
-			| select(.key != "" and .value.version != null)
+			| select(.key != "" and .value.version != null and .value.dev != true and .value.devOptional != true)
 			| "\(.key | sub("^.*node_modules/"; "")) \(.value.version)"'
 		;;
 	composer.lock)
@@ -612,7 +746,7 @@ runtime_versions() {
 # 30 lines, then a count of the rest. Fails when runtime_versions does.
 runtime_changes() {
 	old=$(mktemp) new=$(mktemp)
-	if ! runtime_versions "$1" "$2" >"$old" || ! runtime_versions "$1" HEAD >"$new"; then
+	if ! runtime_versions "$1" "$2" >"$old" || ! runtime_versions "$1" "$TARGET" >"$new"; then
 		rm -f "$old" "$new"
 		return 1
 	fi
@@ -726,10 +860,11 @@ rebuild_fixes_cves() {
 		log "Fresh rebuild check: $1 is $(age_days "$age") days old, under AUTO_RELEASE_REBUILD_DAYS=$days"
 		return 1
 	fi
-	note="" rebuilt=""
+	note="" rebuilt="" claims=""
 	# fd 3, so nothing the scans run reads the list from stdin.
 	while read -r ref df <&3; do
 		image_rebuild_fixes "$1" "$ref" "$df" "$named" || continue
+		claims=$(printf '%s\n%s' "$claims" "$(printf '%s\n' "$added" | sed "s|^|$ref |")")
 		log "Fresh rebuild check: $1 is $(age_days "$age") days old and a rebuild of $ref should fix $(printf '%s\n' "$added" | grep -c .) findings"
 		rebuilt=$(printf '%s\n%s' "$rebuilt" "$ref")
 		if [ "$named" = true ]; then
@@ -745,6 +880,16 @@ rebuild_fixes_cves() {
 	[ -n "$note" ] || return 1
 	REBUILD_NOTE=$(printf '%s\n' "$note" | sed -e '/./,$!d')
 	REBUILD_IMAGES=$(printf '%s\n' "$rebuilt" | grep .)
+	REBUILD_CLAIMS=$(printf '%s\n' "$claims" | grep .)
+}
+
+# The findings earlier fresh rebuilds of an image said they would fix, as
+# "CVE package" lines: the "Expected fix: IMAGE CVE package" lines of the
+# last 20 tags' messages. A finding a rebuild did not fix stays fixable, so
+# without this every period would release the same rebuild again.
+rebuild_claims() {
+	git for-each-ref --sort=-creatordate --count=20 --format='%(contents)' refs/tags |
+		awk -v p="Expected fix: $1 " 'index($0, p) == 1 { print substr($0, length(p) + 1) }'
 }
 
 # One image of the fresh rebuild check: image_rebuild_fixes TAG IMAGE
@@ -777,6 +922,14 @@ image_rebuild_fixes() {
 	fi
 	added=$(printf '%s\n' "$released" | grep -vxF -f "$(printf '%s\n' "$from_base" | tmpfile)" | grep . || true)
 	log "Fixable HIGH/CRITICAL in OS packages of $image: $(printf '%s' "$released" | grep -c . || true), of its base ${base:-scratch}: $(printf '%s' "$from_base" | grep -c . || true)"
+	claimed=$(rebuild_claims "$2")
+	if [ -n "$added" ] && [ -n "$claimed" ]; then
+		left=$(printf '%s\n' "$added" | grep -vxF -f "$(printf '%s\n' "$claimed" | tmpfile)" | grep . || true)
+		if [ "$left" != "$added" ]; then
+			log "Fresh rebuild check: an earlier rebuild of $2 already listed $(($(printf '%s\n' "$added" | grep -c .) - $(printf '%s' "$left" | grep -c . || true))) of them, which a rebuild did not fix; leaving those out"
+		fi
+		added=$left
+	fi
 	if [ -z "$added" ]; then
 		log "Fresh rebuild check: none in the packages $df installs"
 		return 1
@@ -816,6 +969,26 @@ registry_login() {
 		log "warning: could not log in to $registry; trying anonymously"
 }
 
+# The dev dependencies the manifests at the release declare, one lowercase
+# name per line: package.json devDependencies, composer.json require-dev, and
+# pyproject.toml's [dependency-groups] and [tool.uv] dev-dependencies. Their
+# updates ship nothing to a user.
+dev_names() {
+	if git cat-file -e "$TARGET:package.json" 2>/dev/null; then
+		git show "$TARGET:package.json" | jq -r '(.devDependencies // {}) | keys[]' 2>/dev/null || true
+	fi
+	if git cat-file -e "$TARGET:composer.json" 2>/dev/null; then
+		git show "$TARGET:composer.json" | jq -r '(."require-dev" // {}) | keys[]' 2>/dev/null || true
+	fi
+	if git cat-file -e "$TARGET:pyproject.toml" 2>/dev/null; then
+		git show "$TARGET:pyproject.toml" | awk '
+			/^\[/ { in_dev = ($0 == "[dependency-groups]"); in_uv = ($0 == "[tool.uv]"); next }
+			in_uv && /^dev-dependencies *= *\[/ { in_dev = 1 }
+			in_dev && match($0, /"[A-Za-z0-9._-]+/) { print substr($0, RSTART + 1, RLENGTH - 1) }
+			in_uv && /\]/ { in_dev = 0 }'
+	fi | tr '[:upper:]' '[:lower:]' | LC_ALL=C sort -u
+}
+
 cliff_config() {
 	if [ -n "${AUTO_RELEASE_CONFIG:-}" ]; then
 		printf '%s' "$AUTO_RELEASE_CONFIG"
@@ -830,17 +1003,31 @@ cliff_config() {
 # their subject: the config skips the forges' "Merge ..." subjects, but Renovate
 # titles the merge commits of the pull requests it merges after the pull request
 # ("chore(deps): update x (#12)"), which listed every update twice.
+#
+# A dependency update that changes no runtime input (a pre-commit hook, a CI
+# image, a dev dependency in a manifest that is not one) ships nothing to a
+# user, so it stays out too; AUTO_RELEASE_DEV_DEPS drops the tooling updates
+# that do touch one (a template update rewriting the Dockerfile).
 cliff() {
-	for merge in $(git rev-list --merges "${LATEST_TAG}..HEAD"); do
+	for merge in $(git rev-list --merges "${LATEST_TAG}..$TARGET"); do
 		set -- "$@" --skip-commit "$merge"
 	done
-	AUTO_RELEASE_COMMIT_URL=$COMMIT_URL NO_COLOR=1 GIT_CLIFF_OFFLINE=true \
+	for c in $(git log --no-merges --format=%H -E --grep='^(fix|chore|build)\(deps\)' "${LATEST_TAG}..$TARGET"); do
+		case $(git log -1 --format=%s "$c") in "fix(deps)"* | "chore(deps)"* | "build(deps)"*) ;; *) continue ;; esac
+		files=$(git diff-tree --no-commit-id --name-only -r "$c")
+		[ -n "$files" ] || continue
+		[ -z "$(printf '%s\n' "$files" | runtime_paths)" ] || continue
+		set -- "$@" --skip-commit "$c"
+	done
+	AUTO_RELEASE_COMMIT_URL=$COMMIT_URL AUTO_RELEASE_DEV_DEPS_RE=$DEV_DEPS \
+		AUTO_RELEASE_DEV_NAMES=" $(dev_names | tr '\n' ' ') " NO_COLOR=1 GIT_CLIFF_OFFLINE=true \
 		git-cliff --config "$(cliff_config)" --tag-pattern "$TAG_PATTERN" "$@"
 }
 
 # Sets NEEDED, NEXT_TAG, NOTES_FILE.
 plan() {
-	NEEDED=false NEXT_TAG="" SECURITY_NOTE="" REBUILD_NOTE="" REBUILD_IMAGES="" MAINTENANCE_NOTE=""
+	NEEDED=false NEXT_TAG="" SECURITY_NOTE="" REBUILD_NOTE="" REBUILD_IMAGES="" REBUILD_CLAIMS="" MAINTENANCE=""
+	DEP_LINES="" DEP_LINES_DONE=""
 	rebuild_days >/dev/null
 	rebuild_images >/dev/null
 	maintenance_days >/dev/null
@@ -855,7 +1042,7 @@ plan() {
 	log "Latest tag: $LATEST_TAG"
 	version=${LATEST_TAG#v}
 	version=${version%%+*}
-	count=$(git rev-list --count "${LATEST_TAG}..HEAD")
+	count=$(git rev-list --count "${LATEST_TAG}..$TARGET")
 	log "Commits since $LATEST_TAG: $count"
 	# What the tag records about the upstream, its build metadata
 	# (AUTO_RELEASE_METADATA_CMD), now and at the latest tag. A change releases
@@ -870,6 +1057,14 @@ plan() {
 	if [ "$PIN" != "$LATEST_PIN" ]; then
 		pin_changed=true
 		log "Upstream pin changed since $LATEST_TAG: ${LATEST_PIN:-none} -> $PIN"
+	fi
+
+	if [ "$STRATEGY" != security ] && ! release_day; then
+		if [ "$COMMAND" = release ]; then
+			log "Releases are cut on ${AUTO_RELEASE_RELEASE_DAYS} only (AUTO_RELEASE_RELEASE_DAYS), today is $(weekday): no release. AUTO_RELEASE_FORCE=true releases anyway."
+			return 0
+		fi
+		log "Note: today ($(weekday)) is not a release day (AUTO_RELEASE_RELEASE_DAYS=${AUTO_RELEASE_RELEASE_DAYS}); a release run would stop here."
 	fi
 
 	case $STRATEGY in
@@ -925,7 +1120,7 @@ plan() {
 	# the rest git-cliff applies the Conventional Commit rules; when every
 	# commit is one the config skips (merges, chore(release)) it reports no
 	# bump, and a commit still landed, so release a patch.
-	if [ "$count" -eq 0 ] || [ -n "$MAINTENANCE_NOTE" ]; then
+	if [ "$count" -eq 0 ] || [ -n "$MAINTENANCE" ]; then
 		NEXT_TAG=$(bump "$version" patch)
 	else
 		# git-cliff carries the latest tag's build metadata over; the
@@ -949,47 +1144,88 @@ plan() {
 	log "Next tag: $NEXT_TAG"
 
 	NOTES_FILE=$(mktemp)
-	{
-		if [ -n "$SECURITY_NOTE$REBUILD_NOTE" ]; then
-			if [ "$(rebuild_images | wc -l)" -gt 1 ]; then
-				printf '### Security fixes in the images\n\n'
-			else
-				printf '### Security fixes in the image\n\n'
-			fi
-		fi
-		if [ -n "$SECURITY_NOTE" ]; then
-			printf '%s\n\n' "$SECURITY_NOTE"
-		fi
-		if [ -n "$REBUILD_NOTE" ]; then
-			printf '%s\n\n' "$REBUILD_NOTE"
-		fi
-		if [ -n "$MAINTENANCE_NOTE" ]; then
-			printf '### Maintenance release\n\nNo feature or fix since %s. This release ships these dependency updates:\n\n%s\n\n' "$LATEST_TAG" "$MAINTENANCE_NOTE"
-		fi
-		if [ -n "${AUTO_RELEASE_BASE_IMAGE_PATTERN:-}" ] && [ -f Dockerfile ]; then
-			base=$(grep -E "$AUTO_RELEASE_BASE_IMAGE_PATTERN" Dockerfile || true)
-			if [ -n "$base" ]; then
-				# shellcheck disable=SC2016 # Markdown fence, not a command substitution
-				printf 'Base image:\n```\n%s\n```\n\n' "$base"
-			fi
-		fi
-		# The range, not --unreleased: the notes cover exactly the commits
-		# since the latest tag, whichever tag git-cliff would pick.
-		notes=$(cliff "${LATEST_TAG}..HEAD" --tag "$NEXT_TAG" --strip all)
-		notes=$(printf '%s\n' "$notes" | sed -e '/./,$!d')
-		if [ -n "$notes" ]; then
-			printf '%s\n' "$notes"
-		elif [ "$count" -eq 0 ]; then
-			printf 'No commits since %s.\n' "$LATEST_TAG"
+	notes_body >"$NOTES_FILE"
+	if ! grep -q . "$NOTES_FILE"; then
+		log "Nothing a user would notice since $LATEST_TAG (tooling, digest pins, lock refreshes of dev packages): no release."
+		NEEDED=false
+		return 0
+	fi
+	if [ -n "$COMPARE_URL" ]; then
+		# A + in a URL path is literal, but forges route it unevenly.
+		printf '\n**Full changelog:** %s%s...%s\n' "$COMPARE_URL" \
+			"$(printf '%s' "$LATEST_TAG" | sed 's/+/%2B/g')" "$(printf '%s' "$NEXT_TAG" | sed 's/+/%2B/g')" >>"$NOTES_FILE"
+	fi
+}
+
+# The notes of the planned release, without the compare link; nothing when
+# nothing in the range would mean anything to a user.
+notes_body() {
+	if [ -n "$SECURITY_NOTE$REBUILD_NOTE" ]; then
+		if [ "$(rebuild_images | wc -l)" -gt 1 ]; then
+			printf '### Security fixes in the images\n\n'
 		else
-			printf 'No notable changes since %s.\n' "$LATEST_TAG"
+			printf '### Security fixes in the image\n\n'
 		fi
-		if [ -n "$COMPARE_URL" ]; then
-			# A + in a URL path is literal, but forges route it unevenly.
-			printf '\n**Full changelog:** %s%s...%s\n' "$COMPARE_URL" \
-				"$(printf '%s' "$LATEST_TAG" | sed 's/+/%2B/g')" "$(printf '%s' "$NEXT_TAG" | sed 's/+/%2B/g')"
+	fi
+	if [ -n "$SECURITY_NOTE" ]; then
+		printf '%s\n\n' "$SECURITY_NOTE"
+	fi
+	if [ -n "$REBUILD_NOTE" ]; then
+		printf '%s\n\n' "$REBUILD_NOTE"
+	fi
+	if [ "$PIN" != "$LATEST_PIN" ] && [ -n "$PIN" ]; then
+		printf '### Upstream\n\n- %s\n\n' "$(if [ -n "$LATEST_PIN" ]; then printf 'from %s to %s' "$LATEST_PIN" "$PIN"; else printf '%s' "$PIN"; fi)"
+	fi
+	# The lines AUTO_RELEASE_BASE_IMAGE_PATTERN picks from the Dockerfile,
+	# when they changed: the same block in every release says nothing.
+	if [ -n "${AUTO_RELEASE_BASE_IMAGE_PATTERN:-}" ] && git cat-file -e "$TARGET:Dockerfile" 2>/dev/null; then
+		base=$(git show "$TARGET:Dockerfile" | grep -E "$AUTO_RELEASE_BASE_IMAGE_PATTERN" || true)
+		old_base=$(git show "$LATEST_TAG:Dockerfile" 2>/dev/null | grep -E "$AUTO_RELEASE_BASE_IMAGE_PATTERN" || true)
+		if [ -n "$base" ] && [ "$base" != "$old_base" ]; then
+			# shellcheck disable=SC2016 # Markdown fence, not a command substitution
+			printf 'Base image:\n```\n%s\n```\n\n' "$base"
 		fi
-	} >"$NOTES_FILE"
+	fi
+	# The range, not --unreleased: the notes cover exactly the commits
+	# since the latest tag, whichever tag git-cliff would pick.
+	notes=$(cliff "${LATEST_TAG}..$TARGET" --tag "$NEXT_TAG" --strip all)
+	notes=$(printf '%s\n' "$notes" | sed -e '/./,$!d' | merge_dependencies "$(dependency_lines "$LATEST_TAG")" | sed -e '/./,$!d')
+	if [ -n "$notes" ]; then
+		printf '%s\n' "$notes"
+	fi
+}
+
+# Whether today is one of AUTO_RELEASE_RELEASE_DAYS (all days when unset), or
+# AUTO_RELEASE_FORCE says to release anyway.
+release_day() {
+	[ -n "${AUTO_RELEASE_RELEASE_DAYS:-}" ] || return 0
+	! is_true "${AUTO_RELEASE_FORCE:-}" || return 0
+	today=$(weekday)
+	for d in $(printf '%s' "$AUTO_RELEASE_RELEASE_DAYS" | tr ',' ' '); do
+		[ "$d" != "$today" ] || return 0
+	done
+	return 1
+}
+
+# Today's weekday as date +%a prints it in the C locale (Mon); the tests set
+# AUTO_RELEASE_WEEKDAY.
+weekday() {
+	printf '%s' "${AUTO_RELEASE_WEEKDAY:-$(LC_ALL=C date -u +%a)}"
+}
+
+# notes A B: the notes of the release from tag A to tag B, as this version
+# writes them, for rewriting old Releases. The security sections need the
+# scans of that day, so they are not part of it: keep them from the old body.
+notes_command() {
+	[ $# -eq 2 ] || die "usage: auto-release notes FROM_TAG TO_TAG"
+	git rev-parse -q --verify "refs/tags/$1" >/dev/null || die "no tag $1"
+	git rev-parse -q --verify "refs/tags/$2" >/dev/null || die "no tag $2"
+	LATEST_TAG=$1 TARGET=$2 NEXT_TAG=$2
+	SECURITY_NOTE="" REBUILD_NOTE="" REBUILD_IMAGES="" DEP_LINES="" DEP_LINES_DONE=""
+	PIN="" LATEST_PIN=""
+	case $1 in *+*) LATEST_PIN=${1#*+} ;; esac
+	case $2 in *+*) PIN=${2#*+} ;; esac
+	notes_body
 }
 
 report() {
@@ -1013,12 +1249,14 @@ report() {
 # The annotated tag's message: the tag, then one "Fresh rebuild: IMAGE" line
 # for each image a fresh rebuild is due for. A build that reuses the images
 # whose inputs did not change (GitLab's CI_COMMIT_TAG_MESSAGE) reads it to
-# rebuild those anyway.
+# rebuild those anyway. "Expected fix: IMAGE CVE package" lines record what
+# the rebuild should fix, so a later run does not claim it again.
 tag_message() {
 	printf '%s\n' "$NEXT_TAG"
 	[ -n "$REBUILD_IMAGES" ] || return 0
 	printf '\n'
 	printf '%s\n' "$REBUILD_IMAGES" | sed 's/^/Fresh rebuild: /'
+	printf '%s\n' "$REBUILD_CLAIMS" | grep . | sed 's/^/Expected fix: /'
 }
 
 release() {
@@ -1077,8 +1315,10 @@ on_tag_ref() {
 main() {
 	command=plan
 	is_true "${AUTO_RELEASE_DRY_RUN:-}" || command=${1:-release}
-	case ${1:-} in -h | --help | help) usage ;; esac
-	case $command in plan | release) ;; *) log "unknown command '$command'"; usage 2 ;; esac
+	case ${1:-} in -h | --help | help) usage ;; notes) command=notes ;; esac
+	case $command in plan | release | notes) ;; *) log "unknown command '$command'"; usage 2 ;; esac
+	COMMAND=$command TARGET=HEAD
+	DEV_DEPS=${AUTO_RELEASE_DEV_DEPS-^(copier|hook|action|runner|ci)/}
 
 	STRATEGY=${AUTO_RELEASE_STRATEGY:-commits}
 	# Checked here as well as in plan, so a wrong name fails even where plan
@@ -1115,6 +1355,11 @@ main() {
 
 	if git remote get-url origin >/dev/null 2>&1; then
 		git fetch --quiet --tags origin 2>/dev/null || log "warning: could not fetch tags; using the local ones"
+	fi
+	if [ "$command" = notes ]; then
+		shift
+		notes_command "$@"
+		return 0
 	fi
 	plan
 	if [ "$command" = plan ] || [ "$NEEDED" != true ]; then

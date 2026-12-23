@@ -99,6 +99,13 @@ touch_commit() {
 	git commit -q -m "$msg"
 }
 
+# A Renovate update of requests that reaches uv.lock, the way a release ships
+# it: requests 2.33.0 in the lock.
+bump_requests() {
+	uv_lock requests 2.33.0
+	commit "chore(deps): update requests from 2.32.0 to 2.33.0"
+}
+
 # Tags HEAD with an annotated tag, as auto-release does, made DAYS (default 8)
 # days ago.
 old_tag() {
@@ -179,25 +186,29 @@ next_tag() {
 	[ "$next" = v1.2.4 ]
 }
 
-@test "commits: only skipped commits still release a patch" {
+@test "commits: only skipped commits release nothing, saying why" {
 	git tag v1.2.3
 	git checkout -q -b topic
 	commit "chore(release): v9"
 	git checkout -q main
 	git merge -q --no-ff -m "Merge branch 'topic'" topic
 	next_tag
-	[ "$next" = v1.2.4 ]
+	[ "$next" = none ]
+	[[ "$stderr" == *"Nothing a user would notice since v1.2.3"* ]]
 }
 
-@test "commits: after a release of only skipped commits, more of them still release the next patch" {
-	git tag v1.2.0
+@test "commits: a base image digest update releases the next patch, naming the image" {
+	dockerfile 'FROM php:8.5-cli@sha256:aaaa'
 	commit "feat: a"
 	git tag v1.3.0
 	commit "chore(deps): update action/.github to 7db69c6 (digest)"
 	git tag v1.3.1
+	dockerfile 'FROM php:8.5-cli@sha256:bbbb'
 	commit "chore(deps): update docker/php to eacc0d9 (digest)"
 	next_tag
 	[ "$next" = v1.3.2 ]
+	[[ "$output" == *"- php 8.5-cli (new upstream build)"* ]]
+	[[ "$output" != *"eacc0d9"* ]]
 }
 
 @test "no commits since the tag: no release" {
@@ -414,7 +425,6 @@ next_tag() {
 	link() { sha=$(git rev-parse "HEAD~$1"); printf '[%s](%s%s)' "${sha%"${sha#???????}"}" "$url" "$sha"; }
 	expected=$(
 		printf '### Dependencies\n\n'
-		printf -- '- update dependencies (maintenance) (%s, %s)\n' "$(link 1)" "$(link 4)"
 		printf -- '- update template from v2.2.1 to v2.4.2 (%s, %s)\n' "$(link 2)" "$(link 5)"
 		printf -- '- update ruff from 0.15.1 to 0.15.2 (%s)\n' "$(link 3)"
 	)
@@ -433,7 +443,7 @@ next_tag() {
 	printf '%s\n' "$output" | grep -qE '^- update node-forge from 1.4.3 to 1.4.5 \([0-9a-f]{7}, [0-9a-f]{7}\)$'
 }
 
-@test "notes: a Renovate group commit counts as the updates its body lists" {
+@test "notes: a Renovate group commit counts as the updates its body lists, one listing none adds no line" {
 	git tag v1.2.3
 	commit "chore(deps): update dependencies (maintenance)"
 	commit "$(printf 'chore(deps): update dependencies (maintenance)\n\n- uv from 0.13.9 to 0.13.10 (patch)\n- .github from c64d48f to 12290f8 (digest)')"
@@ -448,7 +458,6 @@ next_tag() {
 		printf -- '- update uv from 0.13.9 to 0.13.13 (%s, %s)\n' "$(sha 0)" "$(sha 3)"
 		printf -- '- update ruff from 0.15.1 to 0.15.2 (%s)\n' "$(sha 0)"
 		printf -- '- update the toolchain (%s)\n' "$(sha 1)"
-		printf -- '- update dependencies (maintenance) (%s)\n' "$(sha 4)"
 	)
 	[ "$(printf '%s\n' "$output" | awk '/^### Dependencies/ { on = 1; print; next } on && /^(###|\*\*)/ { exit } on')" = "$expected" ]
 }
@@ -463,7 +472,7 @@ next_tag() {
 	[[ "$output" == *"### Fixes"* ]]
 }
 
-@test "notes: documentation and CI changes come last, in their own groups" {
+@test "notes: documentation comes last in its own group, CI changes are left out" {
 	git tag v1.2.3
 	commit "ci: run the tests on pull requests"
 	commit "docs(readme): explain the flags"
@@ -487,10 +496,6 @@ next_tag() {
 			### Documentation
 
 			- **readme:** explain the flags
-
-			### CI
-
-			- run the tests on pull requests
 		EOF
 	)
 	[ "$notes" = "$expected" ]
@@ -526,13 +531,146 @@ next_tag() {
 	[[ "$output" != *"maintain lock files"* ]]
 }
 
-@test "notes: the base image lines are included" {
+@test "notes: the base image lines are included when they changed" {
 	export AUTO_RELEASE_BASE_IMAGE_PATTERN='^ARG UPSTREAM_'
-	printf 'ARG UPSTREAM_VERSION=4.5.2\nFROM alpine\n' >Dockerfile
+	dockerfile 'ARG UPSTREAM_VERSION=4.5.1' 'FROM alpine'
+	commit "feat: a Dockerfile"
 	git tag v1.2.3
 	commit "fix: a"
 	next_tag
+	[[ "$output" != *'ARG UPSTREAM_VERSION'* ]]
+	dockerfile 'ARG UPSTREAM_VERSION=4.5.2' 'FROM alpine'
+	commit "fix(deps): update upstream to 4.5.2"
+	next_tag
 	[[ "$output" == *'ARG UPSTREAM_VERSION=4.5.2'* ]]
+}
+
+@test "notes: tooling updates are left out, runtime ones stay" {
+	uv_lock requests 2.32.0
+	commit "chore: lock the dependencies"
+	git tag v1.2.3
+	touch_commit "chore(deps): update hook/ruff-pre-commit from v0.15.1 to v0.15.2" .pre-commit-config.yaml
+	touch_commit "chore(deps): update ghcr.io/mbologna/commitlint-config from 0.4.1 to 0.5.0" .circleci/config.yml
+	touch_commit "chore(deps): update copier/python-app-template from v2.4.1 to v2.4.2" .copier-answers.yml Dockerfile
+	commit "ci(deps): update action/checkout from v6 to v7"
+	commit "$(printf 'chore(deps): update dependencies (maintenance)\n\n- copier/python-app-template from v2.4.1 to v2.4.2\n- flask from 3.1.0 to 3.1.1\n')"
+	uv_lock requests 2.33.0
+	commit "fix(deps): update requests from 2.32.0 to 2.33.0"
+	next_tag
+	[ "$next" = v1.2.4 ]
+	deps=$(printf '%s\n' "$output" | sed -E 's/ \([0-9a-f]{7}(, [0-9a-f]{7})*\)$//' | awk '/^### Dependencies/ { on = 1; next } on && /^###|^\*\*/ { exit } on && /^- /')
+	expected=$(printf '%s\n' '- update requests from 2.32.0 to 2.33.0' '- update flask from 3.1.0 to 3.1.1')
+	[ "$deps" = "$expected" ]
+	[[ "$output" != *"ruff"* ]] && [[ "$output" != *"commitlint"* ]] && [[ "$output" != *"copier"* ]] && [[ "$output" != *"checkout"* ]]
+	AUTO_RELEASE_DEV_DEPS="" next_tag
+	[[ "$output" == *"copier/python-app-template"* ]]
+}
+
+@test "notes: updates of a manifest's dev dependencies are left out" {
+	printf '{"dependencies": {"express": "^5.1.0"}, "devDependencies": {"stylelint": "^17.0.0"}}\n' >package.json
+	printf '{"lockfileVersion": 3, "packages": {"": {}, "node_modules/express": {"version": "5.1.0"}, "node_modules/stylelint": {"version": "17.0.0", "dev": true}}}\n' >package-lock.json
+	git add package.json package-lock.json
+	commit "chore: add the manifest"
+	git tag v1.2.3
+	sed -i.bak 's/17.0.0/18.0.0/' package.json package-lock.json && rm -f ./*.bak
+	git add package.json package-lock.json
+	commit "chore(deps): update npm/stylelint from 17.0.0 to 18.0.0"
+	commit "fix: a"
+	next_tag
+	[[ "$output" != *"stylelint"* ]]
+	[[ "$output" != *"### Dependencies"* ]]
+}
+
+@test "notes: lock file versions a release ships join Dependencies once, dev packages left out" {
+	cat >uv.lock <<-'EOF'
+		version = 1
+
+		[[package]]
+		name = "app"
+		version = "1.0.0"
+		source = { editable = "." }
+		dependencies = [
+		    { name = "requests", extra = ["socks"] },
+		]
+
+		[package.dev-dependencies]
+		dev = [
+		    { name = "pytest" },
+		]
+
+		[[package]]
+		name = "requests"
+		version = "2.32.0"
+		dependencies = [{ name = "idna" }]
+
+		[package.optional-dependencies]
+		socks = [
+		    { name = "pysocks" },
+		]
+
+		[[package]]
+		name = "idna"
+		version = "3.10"
+
+		[[package]]
+		name = "pysocks"
+		version = "1.7.1"
+
+		[[package]]
+		name = "pytest"
+		version = "9.0.0"
+	EOF
+	git add uv.lock
+	commit "chore: lock"
+	git tag v1.2.3
+	sed -i.bak -e 's/"2.32.0"/"2.33.0"/' -e 's/"3.10"/"3.11"/' -e 's/"9.0.0"/"9.1.0"/' -e 's/"1.0.0"/"1.1.0"/' uv.lock
+	rm uv.lock.bak
+	git add uv.lock
+	commit "chore(deps): update requests from 2.32.0 to 2.33.0"
+	commit "fix: a"
+	next_tag
+	deps=$(printf '%s\n' "$output" | sed -E 's/ \([0-9a-f]{7}\)$//' | awk '/^### Dependencies/ { on = 1; next } on && /^###|^\*\*/ { exit } on && /^- /')
+	expected=$(printf '%s\n' '- update requests from 2.32.0 to 2.33.0' '- idna from 3.10 to 3.11')
+	[ "$deps" = "$expected" ]
+}
+
+@test "release days: a release run on another day releases nothing, AUTO_RELEASE_FORCE overrides" {
+	export GITHUB_ACTIONS=true GITHUB_REPOSITORY=example/app GITHUB_TOKEN=secret AUTO_RELEASE_DISPATCH=false
+	export AUTO_RELEASE_PUSH_URL="$BATS_TEST_TMPDIR/remote.git" AUTO_RELEASE_RELEASE_DAYS="Mon"
+	git tag v1.2.3
+	commit "fix: a"
+	AUTO_RELEASE_WEEKDAY=Tue run --separate-stderr "$AUTO_RELEASE" release
+	[ "$status" -eq 0 ]
+	[ -z "$(git tag -l v1.2.4)" ]
+	[[ "$stderr" == *"Releases are cut on Mon only"* ]]
+	AUTO_RELEASE_WEEKDAY=Tue run --separate-stderr "$AUTO_RELEASE" plan
+	[[ "$output" == "## v1.2.4"* ]]
+	AUTO_RELEASE_WEEKDAY=Tue AUTO_RELEASE_FORCE=true run --separate-stderr "$AUTO_RELEASE" release
+	[ "$status" -eq 0 ]
+	[ -n "$(git tag -l v1.2.4)" ]
+	commit "fix: b"
+	AUTO_RELEASE_WEEKDAY=Mon run --separate-stderr "$AUTO_RELEASE" release
+	[ -n "$(git tag -l v1.2.5)" ]
+}
+
+@test "release days: the security strategy releases on any day" {
+	export AUTO_RELEASE_RELEASE_DAYS="Mon" AUTO_RELEASE_STRATEGY=security AUTO_RELEASE_WEEKDAY=Wed
+	git tag v1.2.3
+	commit "fix(security): update urllib3 from 2.5.0 to 2.6.0"
+	next_tag
+	[ "$next" = v1.2.4 ]
+}
+
+@test "notes command: prints the notes between two tags" {
+	git tag v1.2.3
+	commit "feat: a flag"
+	commit "ci: cache"
+	git tag v1.3.0
+	commit "fix: later"
+	run --separate-stderr "$AUTO_RELEASE" notes v1.2.3 v1.3.0
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"- a flag"* ]]
+	[[ "$output" != *"later"* ]] && [[ "$output" != *"cache"* ]]
 }
 
 @test "a caller's cliff.toml replaces the bundled one" {
@@ -911,7 +1049,7 @@ next_tag() {
 	[[ "$output" == *'- [CVE-2026-5](https://nvd.nist.gov/vuln/detail/CVE-2026-5) in `curl`'* ]]
 	[[ "$output" == *'- [CVE-2026-6](https://nvd.nist.gov/vuln/detail/CVE-2026-6) in `nghttp2`'* ]]
 	[[ "$output" != *"CVE-2026-1"* ]]
-	[[ "$output" == *"No commits since v1.2.3."* ]]
+	[[ "$output" != *"No commits since"* ]]
 	grep -qx ghcr.io/example/app:1.2.3 "$TRIVY_LOG"
 	grep -qx alpine:3.24.3 "$TRIVY_LOG"
 }
@@ -1139,7 +1277,7 @@ two_images() {
 	two_images
 	run --separate-stderr "$AUTO_RELEASE" release
 	[ "$status" -eq 0 ]
-	[ "$(git for-each-ref --format='%(contents)' refs/tags/v1.2.4)" = "$(printf 'v1.2.4\n\nFresh rebuild: ghcr.io/example/app/worker')" ]
+	[ "$(git for-each-ref --format='%(contents)' refs/tags/v1.2.4)" = "$(printf 'v1.2.4\n\nFresh rebuild: ghcr.io/example/app/worker\nExpected fix: ghcr.io/example/app/worker CVE-2026-8 ffmpeg')" ]
 	commit "fix: correct the retry count"
 	run --separate-stderr "$AUTO_RELEASE" release
 	[ "$status" -eq 0 ]
@@ -1188,13 +1326,20 @@ two_images() {
 	[ "$status" -eq 0 ]
 	[ "$(git cat-file -t v1.2.4)" = tag ]
 	[[ "$(git cat-file -p v1.2.4)" == *"tagger auto-release <auto-release@localhost>"* ]]
-	[ "$(git for-each-ref --format='%(contents)' refs/tags/v1.2.4)" = "$(printf 'v1.2.4\n\nFresh rebuild: ghcr.io/example/app')" ]
+	[ "$(git for-each-ref --format='%(contents)' refs/tags/v1.2.4)" = "$(printf 'v1.2.4\n\nFresh rebuild: ghcr.io/example/app\nExpected fix: ghcr.io/example/app CVE-2026-5 curl')" ]
 	[ -n "$(git ls-remote --tags "$BATS_TEST_TMPDIR/remote.git" 'v1.2.4^{}')" ]
 	grep -q '"body":"### Security fixes in the image' "$STUB_LOG"
 	run --separate-stderr "$AUTO_RELEASE" plan
 	[ "$status" -eq 0 ]
 	[ -z "$output" ]
 	[[ "$stderr" == *"v1.2.4 is 0 days old"* ]]
+	# A week on, v1.2.4 still has the finding the rebuild was to fix: the
+	# distribution's fix did not reach it, so it is not claimed again.
+	GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com GIT_COMMITTER_DATE="$(($(date +%s) - 8 * 86400)) +0000" git tag -f -a -m "$(git for-each-ref --format='%(contents)' refs/tags/v1.2.4)" v1.2.4 >/dev/null
+	run --separate-stderr "$AUTO_RELEASE" plan
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+	[[ "$stderr" == *"already listed 1 of them"* ]]
 }
 
 @test "maintenance: tooling-only changes do not release" {
@@ -1212,7 +1357,7 @@ two_images() {
 @test "maintenance: a runtime change one day under the threshold does not release" {
 	export AUTO_RELEASE_STRATEGY=conventional
 	old_tag v1.2.3 6
-	touch_commit "chore(deps): update requests from 2.32.0 to 2.33.0" uv.lock
+	bump_requests
 	run --separate-stderr "$AUTO_RELEASE" plan
 	[ "$status" -eq 0 ]
 	[ -z "$output" ]
@@ -1223,7 +1368,7 @@ two_images() {
 	export AUTO_RELEASE_STRATEGY=conventional
 	# Last week's scheduled run started at 15:00, this week's at 09:00.
 	GIT_COMMITTER_DATE="$(($(date +%s) - 7 * 86400 + 6 * 3600)) +0000" git tag -a -m v1.2.3 v1.2.3
-	touch_commit "chore(deps): update requests from 2.32.0 to 2.33.0" uv.lock
+	bump_requests
 	run --separate-stderr "$AUTO_RELEASE" plan
 	[ "$status" -eq 0 ]
 	[[ "$output" == "## v1.2.4"* ]]
@@ -1248,23 +1393,10 @@ two_images() {
 		cat <<-'EOF'
 			## v1.2.4
 
-			### Maintenance release
-
-			No feature or fix since v1.2.3. This release ships these dependency updates:
-
-			- `Dockerfile`
-			- `pyproject.toml`
-			- `uv.lock`
-			  - requests from 2.32.0 to 2.33.0
-
 			### Dependencies
 
 			- update python from 3.15.0 to 3.15.1
 			- update requests from 2.32.0 to 2.33.0
-
-			### CI
-
-			- cache the virtualenv
 		EOF
 	)
 	[ "$notes" = "$expected" ]
@@ -1273,7 +1405,7 @@ two_images() {
 @test "maintenance: a feat still releases a minor, without the maintenance section" {
 	export AUTO_RELEASE_STRATEGY=conventional
 	old_tag v1.2.3 30
-	touch_commit "chore(deps): update requests from 2.32.0 to 2.33.0" uv.lock
+	bump_requests
 	touch_commit "feat: add the --json flag" src/app.py
 	next_tag
 	[ "$next" = v1.3.0 ]
@@ -1281,10 +1413,10 @@ two_images() {
 	[[ "$output" == *"update requests from 2.32.0 to 2.33.0"* ]]
 }
 
-# The maintenance section of the plan in $output: its list, without the
-# heading and the sentence before it.
+# The Dependencies section of the plan in $output: its list, without the
+# heading.
 maintenance_list() {
-	printf '%s\n' "$output" | awk '/^### Maintenance release/ { on = 1; next } on && /^### / { exit } on && /^ *- /'
+	printf '%s\n' "$output" | awk '/^### Dependencies/ { on = 1; next } on && /^(###|\*\*)/ { exit } on && /^ *- /'
 }
 
 @test "maintenance: uv.lock and requirements files list each version change" {
@@ -1302,16 +1434,14 @@ maintenance_list() {
 	commit "chore(deps): maintain lock files"
 	run --separate-stderr "$AUTO_RELEASE" plan
 	[ "$status" -eq 0 ]
-	[[ "$output" == *"No feature or fix since v1.2.3. This release ships these dependency updates:"* ]]
+	[[ "$output" == "## v1.2.4"* ]]
 	expected=$(
 		cat <<-'EOF'
-			- `requirements-uv.txt`
-			  - uv from 0.13.9 to 0.13.13
-			- `uv.lock`
-			  - certifi 2026.1.1 (removed)
-			  - httpx from 2.16.2, 2.17.0 to 2.18.0, 2.19.0
-			  - idna from 3.20 to 3.21
-			  - urllib3 2.6.0 (added)
+			- uv from 0.13.9 to 0.13.13
+			- certifi 2026.1.1 (removed)
+			- httpx from 2.16.2, 2.17.0 to 2.18.0, 2.19.0
+			- idna from 3.20 to 3.21
+			- urllib3 2.6.0 (added)
 		EOF
 	)
 	[ "$(maintenance_list)" = "$expected" ]
@@ -1347,20 +1477,16 @@ maintenance_list() {
 	[ "$status" -eq 0 ]
 	expected=$(
 		cat <<-'EOF'
-			- `composer.lock`
-			  - monolog/monolog from 3.8.0 to 3.9.0
-			- `go.mod`
-			  - golang.org/x/net from v0.40.0 to v0.41.0
-			- `go.sum`
-			- `package-lock.json`
-			  - express from 5.1.0 to 5.2.0
-			  - qs from 6.13.0 to 6.14.0
+			- monolog/monolog from 3.8.0 to 3.9.0
+			- golang.org/x/net from v0.40.0 to v0.41.0
+			- express from 5.1.0 to 5.2.0
+			- qs from 6.13.0 to 6.14.0
 		EOF
 	)
 	[ "$(maintenance_list)" = "$expected" ]
 }
 
-@test "maintenance: a long list stops at 30, a file that does not parse is listed alone" {
+@test "maintenance: a long list stops at 30, a file that does not parse adds nothing" {
 	export AUTO_RELEASE_STRATEGY=conventional
 	set --
 	for i in $(seq 10 44); do set -- "$@" "pkg$i" 1.0.0; done
@@ -1380,26 +1506,30 @@ maintenance_list() {
 	run --separate-stderr "$AUTO_RELEASE" plan
 	[ "$status" -eq 0 ]
 	list=$(maintenance_list)
-	[ "$(printf '%s\n' "$list" | sed -n 1,2p)" = "$(printf '%s\n' '- `package-lock.json`' '- `requirements.txt` (no version changed)')" ]
-	[ "$(printf '%s\n' "$list" | sed -n 3p)" = '- `uv.lock`' ]
-	[ "$(printf '%s\n' "$list" | grep -c '^  - pkg[0-9]* from 1.0.0 to 1.0.1$')" -eq 30 ]
-	[ "$(printf '%s\n' "$list" | sed -n '4p;33p;$p')" = "$(printf '%s\n' '  - pkg10 from 1.0.0 to 1.0.1' '  - pkg39 from 1.0.0 to 1.0.1' '  - … and 5 more')" ]
+	[[ "$list" != *"package-lock.json"* ]] && [[ "$list" != *"flask"* ]]
+	[ "$(printf '%s\n' "$list" | grep -c '^- pkg[0-9]* from 1.0.0 to 1.0.1$')" -eq 30 ]
+	[ "$(printf '%s\n' "$list" | sed -n '1p;30p;$p')" = "$(printf '%s\n' '- pkg10 from 1.0.0 to 1.0.1' '- pkg39 from 1.0.0 to 1.0.1' '- … and 5 more')" ]
 }
 
 @test "maintenance: patterns match file names in any directory, AUTO_RELEASE_RUNTIME_PATHS replaces them" {
 	export AUTO_RELEASE_STRATEGY=conventional
 	old_tag v1.2.3 8
-	touch_commit "chore(deps): update node to 24.2.0" tools/Dockerfile.worker
+	mkdir -p tools vendor
+	echo 'flask==3.1.1' >tools/requirements.txt
+	git add tools/requirements.txt
+	commit "chore(deps): update flask to 3.1.1"
 	run --separate-stderr "$AUTO_RELEASE" plan
 	[[ "$output" == "## v1.2.4"* ]]
-	[[ "$output" == *'- `tools/Dockerfile.worker`'* ]]
-	AUTO_RELEASE_RUNTIME_PATHS="src/*, Gemfile.lock" next_tag
+	[[ "$output" == *'- update flask to 3.1.1'* ]]
+	AUTO_RELEASE_RUNTIME_PATHS="src/*, go.mod" next_tag
 	[ "$next" = none ]
-	touch_commit "chore(deps): update rack to 3.2.1" vendor/Gemfile.lock
-	AUTO_RELEASE_RUNTIME_PATHS="src/*, Gemfile.lock" next_tag
+	printf 'module x\n\nrequire golang.org/x/net v0.41.0\n' >vendor/go.mod
+	git add vendor/go.mod
+	commit "chore(deps): update golang.org/x/net to 0.41.0"
+	AUTO_RELEASE_RUNTIME_PATHS="src/*, go.mod" next_tag
 	[ "$next" = v1.2.4 ]
-	[[ "$output" == *'- `vendor/Gemfile.lock`'* ]]
-	[[ "$output" != *"tools/Dockerfile.worker"* ]]
+	[[ "$output" == *'- update golang.org/x/net to 0.41.0'* ]]
+	[[ "$output" != *"flask"* ]]
 }
 
 @test "maintenance: an update reverted before the release changes nothing" {
@@ -1419,7 +1549,7 @@ maintenance_list() {
 @test "maintenance: AUTO_RELEASE_MAINTENANCE_DAYS sets the age, 0 disables it" {
 	export AUTO_RELEASE_STRATEGY=conventional
 	old_tag v1.2.3 3
-	touch_commit "chore(deps): update express to 5.2.0" package.json package-lock.json
+	bump_requests
 	AUTO_RELEASE_MAINTENANCE_DAYS=3 next_tag
 	[ "$next" = v1.2.4 ]
 	AUTO_RELEASE_MAINTENANCE_DAYS=0 next_tag
@@ -1431,7 +1561,9 @@ maintenance_list() {
 
 @test "maintenance: only conventional runs release dependency updates" {
 	old_tag v1.2.3 30
-	touch_commit "chore(deps): update golang.org/x/net to 0.40.0" go.mod go.sum
+	printf 'module x\n\nrequire golang.org/x/net v0.40.0\n' >go.mod
+	git add go.mod
+	commit "chore(deps): update golang.org/x/net to 0.40.0"
 	AUTO_RELEASE_STRATEGY=security next_tag
 	[ "$next" = none ]
 	AUTO_RELEASE_STRATEGY=conventional next_tag
@@ -1476,7 +1608,7 @@ minutes_used() {
 	export CI_MINUTES_TOKEN=minutes-secret AUTO_RELEASE_TODAY=2026-11-10
 	export STUB_GRAPHQL="$(minutes_used 2026-11-01 150)"
 	old_tag v1.2.3 8
-	touch_commit "chore(deps): update requests from 2.32.0 to 2.33.0" uv.lock
+	bump_requests
 	run --separate-stderr "$AUTO_RELEASE" plan
 	[ "$status" -eq 0 ]
 	[ -z "$output" ]
@@ -1491,7 +1623,7 @@ minutes_used() {
 	export CI_MINUTES_TOKEN=minutes-secret AUTO_RELEASE_TODAY=2026-11-10
 	export STUB_GRAPHQL="$(minutes_used 2026-11-01 100)"
 	old_tag v1.2.3 8
-	touch_commit "chore(deps): update requests from 2.32.0 to 2.33.0" uv.lock
+	bump_requests
 	next_tag
 	[ "$next" = v1.2.4 ]
 	[[ "$stderr" == *"projected 300 at the month's end (75%)"* ]]
@@ -1501,7 +1633,7 @@ minutes_used() {
 	gitlab_minutes
 	export CI_MINUTES_TOKEN=minutes-secret
 	old_tag v1.2.3 8
-	touch_commit "chore(deps): update requests from 2.32.0 to 2.33.0" uv.lock
+	bump_requests
 	# 170 by day 14 of 28: 340, exactly 85%, not over.
 	AUTO_RELEASE_TODAY=2027-02-14 STUB_GRAPHQL="$(minutes_used 2027-02-01 170)" next_tag
 	[ "$next" = v1.2.4 ]
@@ -1531,7 +1663,7 @@ minutes_used() {
 	export CI_MINUTES_TOKEN=minutes-secret AUTO_RELEASE_TODAY=2026-11-10
 	export STUB_GRAPHQL="$(minutes_used 2026-11-01 400)"
 	old_tag v1.2.3 28
-	touch_commit "chore(deps): update requests from 2.32.0 to 2.33.0" uv.lock
+	bump_requests
 	next_tag
 	[ "$next" = v1.2.4 ]
 	! grep -q graphql "$STUB_LOG"
@@ -1542,7 +1674,7 @@ minutes_used() {
 @test "budget: without CI_MINUTES_TOKEN GitLab keeps 7 days and says so" {
 	gitlab_minutes
 	old_tag v1.2.3 8
-	touch_commit "chore(deps): update requests from 2.32.0 to 2.33.0" uv.lock
+	bump_requests
 	next_tag
 	[ "$next" = v1.2.4 ]
 	[[ "$stderr" == *"no CI_MINUTES_TOKEN (a read_api token), so the usage is unknown; keeping 7 days"* ]]
@@ -1553,7 +1685,7 @@ minutes_used() {
 	gitlab_minutes
 	export CI_MINUTES_TOKEN=minutes-secret
 	old_tag v1.2.3 8
-	touch_commit "chore(deps): update requests from 2.32.0 to 2.33.0" uv.lock
+	bump_requests
 	STUB_FAIL=1 next_tag
 	[ "$next" = v1.2.4 ]
 	[[ "$stderr" == *"the usage query failed, keeping 7 days"*"401 Unauthorized"* ]]
@@ -1570,7 +1702,7 @@ minutes_used() {
 	gitlab_minutes
 	export CI_MINUTES_TOKEN=minutes-secret STUB_GRAPHQL="$(minutes_used 2026-11-01 400)"
 	old_tag v1.2.3 8
-	touch_commit "chore(deps): update requests from 2.32.0 to 2.33.0" uv.lock
+	bump_requests
 	AUTO_RELEASE_MINUTES_BUDGET_PCT=0 next_tag
 	[ "$next" = v1.2.4 ]
 	[[ "$stderr" == *"CI minutes check: off"* ]]
