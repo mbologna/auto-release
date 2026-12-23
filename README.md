@@ -167,13 +167,16 @@ Every variable the script reads; "detected" and "set by CI" values come from the
 | `AUTO_RELEASE_SEVERITY` | `HIGH,CRITICAL` | Trivy severities the base image and fresh rebuild checks count |
 | `AUTO_RELEASE_REBUILD_DAYS` | `7` | age of the last tag at which a fresh rebuild may release; `0` turns it off |
 | `AUTO_RELEASE_MAINTENANCE_DAYS` | `7` | age of the last tag at which a maintenance release may release; `0` turns it off |
-| `AUTO_RELEASE_RUNTIME_PATHS` | `Dockerfile* uv.lock requirements*.txt pyproject.toml package.json package-lock.json go.mod go.sum composer.*` | runtime inputs whose changes a maintenance release ships; shell patterns separated by spaces or commas |
+| `AUTO_RELEASE_RUNTIME_PATHS` | `Dockerfile* uv.lock requirements*.txt pyproject.toml package.json package-lock.json go.mod go.sum composer.*` | runtime inputs: the files whose versions the notes list and a maintenance release ships, and a `(deps)` commit must touch to be listed; shell patterns separated by spaces or commas |
+| `AUTO_RELEASE_DEV_DEPS` | `^(copier\|hook\|action\|runner\|ci)/` | extended regular expression on a dependency update's name; matches are build or CI tooling and stay out of the notes; empty keeps them all ([release-notes.md](docs/release-notes.md)) |
+| `AUTO_RELEASE_RELEASE_DAYS` | unset (every day) | `commits`, `conventional`: weekdays (`date +%a`, UTC, e.g. `Mon`) a release may be cut on; a run on another day releases nothing |
+| `AUTO_RELEASE_FORCE` | unset | `true` releases on any day despite `AUTO_RELEASE_RELEASE_DAYS` |
 | `AUTO_RELEASE_MAINTENANCE_DAYS_OVER_BUDGET` | `28` | GitLab: age a maintenance release waits for when CI minutes are over budget |
 | `AUTO_RELEASE_MINUTES_BUDGET_PCT` | `85` | GitLab: projected share of the monthly CI minutes above which maintenance releases slow down; `0` turns the check off |
 | `AUTO_RELEASE_MINUTES_QUOTA` | `400` | GitLab: the namespace's monthly CI minutes; `0` turns the check off |
 | `CI_MINUTES_TOKEN` | unset | GitLab: `read_api` token that reads the CI minutes usage; without it the check is skipped |
-| `AUTO_RELEASE_BASE_IMAGE_PATTERN` | unset | extended regular expression; matching lines of the root `Dockerfile` go into the notes |
-| `AUTO_RELEASE_SHARE_DIR`, `AUTO_RELEASE_PUSH_URL`, `AUTO_RELEASE_TODAY` | `../share/auto-release` beside the script, forge push URL, today (UTC) | directory of the bundled `cliff.toml`; tests only: where tags are pushed and the `YYYY-MM-DD` date of the CI minutes projection |
+| `AUTO_RELEASE_BASE_IMAGE_PATTERN` | unset | extended regular expression; matching lines of the root `Dockerfile` go into the notes when they changed since the last tag |
+| `AUTO_RELEASE_SHARE_DIR`, `AUTO_RELEASE_PUSH_URL`, `AUTO_RELEASE_TODAY`, `AUTO_RELEASE_WEEKDAY` | `../share/auto-release` beside the script, forge push URL, today (UTC) | directory of the bundled `cliff.toml`; tests only: where tags are pushed, the `YYYY-MM-DD` date of the CI minutes projection and the weekday of the release-day check |
 | `FORGEJO_ACTIONS`, `GITEA_ACTIONS`, `GITHUB_ACTIONS`, `GITLAB_CI` | set by CI | forge detection, in that order (Forgejo's runner also sets `GITHUB_ACTIONS`) |
 | `GITHUB_REPOSITORY`, `GITHUB_SERVER_URL`, `GITHUB_API_URL` | set by CI; `https://github.com`, `https://api.github.com` | GitHub, Forgejo: `owner/repo` (required), server for links and the push URL (required on Forgejo, whose API is `$GITHUB_SERVER_URL/api/v1`), GitHub API |
 | `GITHUB_REF`, `CI_COMMIT_TAG` | set by CI | a tag ref makes `release` do nothing |

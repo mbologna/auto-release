@@ -30,6 +30,16 @@ body = """
     their own commits. The updates of one dependency ("update X from A to
     B"), or repeated subjects, merge into one line from the oldest version
     to the newest, with every commit. Items are "subject ‖ commit id". -#}
+{#- A dependency whose name matches AUTO_RELEASE_DEV_DEPS_RE (build and CI
+    tooling: "copier/…", "hook/…", "action/…"), or that a manifest declares
+    as a dev dependency (AUTO_RELEASE_DEV_NAMES), ships nothing to a user. -#}
+{%- macro is_dev(update) -%}
+{%- set dev = get_env(name="AUTO_RELEASE_DEV_DEPS_RE", default="") -%}
+{%- set dev_names = get_env(name="AUTO_RELEASE_DEV_NAMES", default="") -%}
+{%- set name = update | trim_start_matches(pat="update ") | split(pat=" ") | first -%}
+{%- set bare = name | lower | replace(from="npm/", to="") | replace(from="composer/", to="") | replace(from="pip/", to="") -%}
+{%- if dev and name is matching(dev) %}dev{% elif dev_names is containing(" " ~ bare ~ " ") %}dev{% endif -%}
+{%- endmacro -%}
 {%- macro dependencies(commits) -%}
 {%- set_global items = [] -%}
 {%- for commit in commits -%}
@@ -42,15 +52,26 @@ body = """
 {%- set entry = body_line | trim -%}
 {%- if entry is starting_with("- ") and entry is containing(" from ") and entry is containing(" to ") -%}
 {%- set_global listed = true -%}
-{%- if not entry is ending_with("(digest)") -%}
+{#- The preset marks build and CI tooling " [tooling]" and dev dependencies
+    " [dev]"; AUTO_RELEASE_DEV_DEPS set to empty keeps them, unmarked. -#}
+{%- set tooling = entry is ending_with(" [tooling]") or entry is ending_with(" [dev]") -%}
+{%- set entry = entry | trim_end_matches(pat=" [tooling]") | trim_end_matches(pat=" [dev]") -%}
+{%- set drop_tooling = get_env(name="AUTO_RELEASE_DEV_DEPS_RE", default="") != "" -%}
+{%- if tooling and drop_tooling -%}
+{%- elif not entry is ending_with("(digest)") -%}
 {%- set update = entry | trim_start_matches(pat="- ") -%}
 {%- set update = self::clean(text=update) -%}
+{%- if not self::is_dev(update=update) -%}
 {%- set_global items = items | concat(with="update " ~ update ~ " ‖ " ~ commit.id) -%}
+{%- endif -%}
 {%- endif -%}
 {%- endif -%}
 {%- endfor -%}
 {%- endif -%}
-{%- if not listed -%}
+{#- A group commit that lists no update ("update dependencies
+    (maintenance)", made before the preset listed them) says nothing the
+    lock file and base image lines auto-release adds do not say better. -#}
+{%- if not listed and not self::is_dev(update=subject) and not subject is starting_with("update dependencies") -%}
 {%- set_global items = items | concat(with=subject ~ " ‖ " ~ commit.id) -%}
 {%- endif -%}
 {%- endfor -%}
@@ -134,16 +155,18 @@ commit_parsers = [
   # "maintain <dir> (lockFileMaintenance)" in older configs.
   { message = "^[a-z]+\\(deps\\).*\\((digest|lockFileMaintenance)\\)", skip = true },
   { message = "^[a-z]+\\(deps\\): maintain ", skip = true },
+  # Build and CI tooling updates (the shared Renovate preset types them
+  # ci(deps), dev dependencies build(dev-deps)) and CI changes ship nothing.
+  { message = "^ci(\\([^)]*\\))?!?:", skip = true },
+  { message = "^[a-z]+\\(dev-deps\\)", skip = true },
   { message = "^[a-z]+\\(security\\)", group = "<!-- 1 -->Security" },
   { message = "^(fix|chore|build)\\(deps\\)", group = "<!-- 5 -->Dependencies" },
   { message = "^feat", group = "<!-- 0 -->Features" },
   { message = "^fix", group = "<!-- 2 -->Fixes" },
   { message = "^perf", group = "<!-- 3 -->Performance" },
   { message = "^revert", group = "<!-- 4 -->Reverts" },
-  # Documentation and CI changes reach no user: their own groups, after the
-  # rest, keep them listed without burying the changes that matter.
+  # Documentation reaches readers, not running code: its own group, last.
   { message = "^docs(\\([^)]*\\))?!?:", group = "<!-- 7 -->Documentation" },
-  { message = "^ci(\\([^)]*\\))?!?:", group = "<!-- 8 -->CI" },
   { message = ".*", group = "<!-- 6 -->Other changes" },
 ]
 

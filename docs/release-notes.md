@@ -4,6 +4,9 @@ git-cliff writes the notes from the bundled
 [`share/auto-release/cliff.toml`](../share/auto-release/cliff.toml), and auto-release
 puts them in the forge's Release object only. Nothing is committed to the repository.
 
+The rule behind every choice below: a line is in the notes only if it tells the reader
+something about what the release runs or does. A release with no such line is not cut.
+
 ## Groups
 
 Commits since the last tag are grouped, newest first within each group, in this order:
@@ -15,45 +18,74 @@ Commits since the last tag are grouped, newest first within each group, in this 
 4. Fixes: `fix`.
 5. Performance: `perf`.
 6. Reverts: `revert`.
-7. Dependencies: `fix(deps)`, `chore(deps)` and `build(deps)`.
+7. Dependencies: `fix(deps)`, `chore(deps)` and `build(deps)`, plus the versions auto-release
+   reads from the lock files and Dockerfiles (below).
 8. Other changes: everything else, including commits that do not follow Conventional
    Commits.
 9. Documentation: `docs`.
-10. CI: `ci`.
-
-Documentation and CI come last: they reach no user, but stay listed.
 
 Each line shows the scope in bold (except `deps` and `security`), the first line of the
 message and a link to the commit. The notes end with a compare link from the last tag to
 the new one.
 
-Dependencies and Security have one line per dependency. Updates of the same dependency
-("update X from A to B") merge into one line that goes from the oldest version to the
-newest, so a template bumped twice reads "from v2.2.1 to v2.4.2". Repeated subjects, such
-as two Renovate group updates, also merge into one line. A merged line links to every
-commit behind it. The update type Renovate appends (`(major)`, `(minor)`, `(patch)`) is
-dropped: the versions already show it, and hand-written updates do not have one.
+## Dependencies: what ships, once
 
-A Renovate group commit ("update dependencies (maintenance)") counts as the updates its
-body lists, one `- <package> from <old> to <new>` line each, which the shared Renovate
-preset writes. Those updates merge with the rest, and the digest pins among them are left
-out like digest commits. A group commit without such lines (one made before the preset
-listed them) keeps its own subject; one that lists only digest pins adds no line, and a
-group with no line gets no heading.
+Dependencies lists what a user of the release runs, each package once:
+
+- **One line per dependency.** Updates of the same dependency ("update X from A to B")
+  merge into one line from the oldest version to the newest, linking every commit behind
+  it, so a package bumped twice reads "from 2.32.0 to 2.34.0". The update type Renovate
+  appends (`(major)`, `(minor)`, `(patch)`) is dropped. Security merges the same way.
+- **Group commits count as what they list.** A Renovate group commit ("update dependencies
+  (maintenance)") counts as the `- <package> from <old> to <new>` lines of its body, which
+  the shared Renovate preset writes; digest pins among them are left out, and so are the
+  lines the preset marks ` [tooling]` (pre-commit hooks, GitHub Actions, the copier
+  template, CircleCI and GitLab CI images and includes) or ` [dev]` (dev dependencies),
+  unless `AUTO_RELEASE_DEV_DEPS` is empty, which keeps them unmarked. A group commit
+  that lists nothing (made before the preset listed its updates) adds no line: the lock
+  file lines say what it changed.
+- **Versions the release ships.** auto-release compares the runtime inputs
+  (`AUTO_RELEASE_RUNTIME_PATHS`) at the last tag and at the release, and adds a line for
+  every package version that changed ("idna from 3.10 to 3.11", "(added)", "(removed)",
+  at most 30 per file) and for the base image of each Dockerfile in
+  `AUTO_RELEASE_DOCKERFILES` ("python from 3.15.2-slim to 3.15.3-slim", or
+  "python 3.15-slim (new upstream build)" when only its digest moved). A package a commit
+  line already names is not repeated. The formats read are `uv.lock`, `poetry.lock`,
+  `requirements*.txt`, `package-lock.json`, `composer.lock` and `go.mod`; other files add
+  nothing on their own. This is how lock file refreshes, which are left out as commits,
+  still reach the notes.
+- **Run-time packages only.** In a `uv.lock` that holds the project itself, only what the
+  project needs to run counts: its dependencies and theirs, extras included, not its dev
+  groups and not its own version. `package-lock.json` entries marked `dev` and
+  `composer.lock`'s `packages-dev` are left out.
 
 ## What the notes leave out
 
-- Merge commits, whatever their subject: the forges title theirs `Merge branch …` or
+- **Build and CI tooling.** A dependency update whose name matches `AUTO_RELEASE_DEV_DEPS`
+  (default `^(copier|hook|action|runner|ci)/`: the copier template, pre-commit hooks,
+  GitHub Actions and runners, GitLab CI includes, in the preset's `<manager>/<name>`
+  subjects), one the manifests declare as a dev dependency (`package.json`
+  `devDependencies`, `composer.json` `require-dev`, `pyproject.toml` `[dependency-groups]`
+  and `[tool.uv] dev-dependencies`), and a `(deps)` commit that changes no runtime input
+  (a CI image in `.circleci/`, a hook in `.pre-commit-config.yaml`). The shared preset types
+  tooling updates `ci(deps)` and dev dependencies `build(dev-deps)`; both are skipped. A
+  repository whose product is tooling (a workflow or template repository) sets
+  `AUTO_RELEASE_DEV_DEPS` to empty and its own `AUTO_RELEASE_RUNTIME_PATHS`.
+- **CI changes**: `ci` commits. They reach no user.
+- **Merge commits**, whatever their subject: the forges title theirs `Merge branch …` or
   `Merge pull request …`, but Renovate titles the merge commits of the pull requests it
   merges after the pull request, which listed every update twice. auto-release passes each
   merge commit since the latest tag to git-cliff as `--skip-commit`, so a repository's own
-  `cliff.toml` skips them too. Pull and merge requests merge with a merge commit on every
-  forge, so the commits of the request appear individually. The `conventional` and `security` checks read
+  `cliff.toml` skips them too. The `conventional` and `security` checks read
   `git log --no-merges` for the same reason.
 - `chore(release)` commits.
-- Renovate digest pins and lock-file refreshes: `(deps)` commits ending in `(digest)` or
-  `(lockFileMaintenance)`, and `(deps): maintain …` commits. Version updates such as "from
-  3.14.7 to 3.14.8" stay.
+- **Renovate digest pins and lock-file refreshes as commits**: `(deps)` commits ending in
+  `(digest)` or `(lockFileMaintenance)`, and `(deps): maintain …` commits. What they changed
+  reaches Dependencies through the lock file and base image lines.
+- **Filler.** There is no "No commits since …" or "No notable changes since …" line. When
+  nothing in the range is left after these rules, auto-release does not release, whatever
+  the strategy, and logs "Nothing a user would notice since …". A maintenance release
+  needs at least one version a user runs to have changed.
 
 ## Sections added by auto-release
 
@@ -64,20 +96,29 @@ Some releases start with a section that does not come from the commits:
   NVD, GHSA IDs to GitHub's advisory database; other IDs (openSUSE-SU, DSA) are not linked.
 - A fresh rebuild lists, in the same section, the findings of the last release's image that
   a fresh build is expected to fix. With `AUTO_RELEASE_IMAGES` the section is "Security fixes
-  in the images", and each image with such findings gets its own list under its name.
-- A maintenance release starts with "Maintenance release" and lists the runtime inputs
-  (`AUTO_RELEASE_RUNTIME_PATHS`) that changed since the last tag. Under each file it can
-  read, it lists the package versions that changed ("cryptography from 50.0.2 to 51.0.1",
-  "(added)", "(removed)"), at most 30 per file. Those files are `uv.lock`, `poetry.lock`,
-  `requirements*.txt`, `package-lock.json`, `composer.lock` (without `packages-dev`) and
-  `go.mod`. Other files, and files that do not parse, are listed by name only. This list
-  matters because the lock-file refreshes behind most of these changes are left out of
-  the notes. The release's `chore(deps)` commits still appear under Dependencies.
-- When `AUTO_RELEASE_BASE_IMAGE_PATTERN` is set, the matching lines of the root
-  `Dockerfile` follow under "Base image", in every release.
+  in the images", and each image with such findings gets its own list under its name. The
+  tag message records each finding as `Expected fix: IMAGE CVE package`; a finding an
+  earlier rebuild (in the last 20 tags) already listed is not listed, or released for,
+  again, since that rebuild did not fix it.
+- When the build metadata of `AUTO_RELEASE_METADATA_CMD` changed, "Upstream" says from
+  which value to which.
+- When `AUTO_RELEASE_BASE_IMAGE_PATTERN` is set and the matching lines of the root
+  `Dockerfile` changed since the last tag, they follow under "Base image".
 
-When no commit produced a line, the notes say "No commits since …" or "No notable changes
-since …".
+## Release days
+
+`AUTO_RELEASE_RELEASE_DAYS` (for example `Mon`) limits the `commits` and `conventional`
+strategies to those weekdays (UTC). A release run on another day logs why and releases
+nothing; `plan` still prints the notes. `AUTO_RELEASE_FORCE=true` releases anyway. The
+`security` strategy is never limited. Metered CI sets it, so a manual "Run now" of the
+weekly schedule cannot cut a release on another day.
+
+## Rewriting old Releases
+
+`auto-release notes FROM TO` prints the notes the release from tag `FROM` to tag `TO`
+gets under these rules, without the security sections, which depend on the scans of that
+day. With `AUTO_RELEASE_FORGE=github` and `GITHUB_REPOSITORY` (or GitLab's `CI_*`
+variables) set, the lines link to the commits as a release's do.
 
 ## A custom config
 
