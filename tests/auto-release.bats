@@ -553,7 +553,7 @@ next_tag() {
 	touch_commit "chore(deps): update ghcr.io/mbologna/commitlint-config from 0.4.1 to 0.5.0" .circleci/config.yml
 	touch_commit "chore(deps): update copier/python-app-template from v2.4.1 to v2.4.2" .copier-answers.yml Dockerfile
 	commit "ci(deps): update action/checkout from v6 to v7"
-	commit "$(printf 'chore(deps): update dependencies (maintenance)\n\n- copier/python-app-template from v2.4.1 to v2.4.2\n- flask from 3.1.0 to 3.1.1\n')"
+	commit "$(printf 'chore(deps): update dependencies (maintenance)\n\n- copier/python-app-template from v2.4.1 to v2.4.2\n- flask from 3.1.0 to 3.1.1\n- astral-sh/ruff-pre-commit from v0.15.1 to v0.15.2 [tooling]\n- stylelint from 17.0.0 to 17.1.0 [dev]\n- actions/checkout from aaa to bbb (digest) [tooling]\n')"
 	uv_lock requests 2.33.0
 	commit "fix(deps): update requests from 2.32.0 to 2.33.0"
 	next_tag
@@ -562,8 +562,11 @@ next_tag() {
 	expected=$(printf '%s\n' '- update requests from 2.32.0 to 2.33.0' '- update flask from 3.1.0 to 3.1.1')
 	[ "$deps" = "$expected" ]
 	[[ "$output" != *"ruff"* ]] && [[ "$output" != *"commitlint"* ]] && [[ "$output" != *"copier"* ]] && [[ "$output" != *"checkout"* ]]
+	[[ "$output" != *"stylelint"* ]] && [[ "$output" != *"["* ]]
 	AUTO_RELEASE_DEV_DEPS="" next_tag
 	[[ "$output" == *"copier/python-app-template"* ]]
+	[[ "$output" == *"- update astral-sh/ruff-pre-commit from v0.15.1 to v0.15.2 ("* ]]
+	[[ "$output" != *"[tooling]"* ]] && [[ "$output" != *"actions/checkout"* ]]
 }
 
 @test "notes: updates of a manifest's dev dependencies are left out" {

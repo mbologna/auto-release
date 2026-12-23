@@ -52,7 +52,13 @@ body = """
 {%- set entry = body_line | trim -%}
 {%- if entry is starting_with("- ") and entry is containing(" from ") and entry is containing(" to ") -%}
 {%- set_global listed = true -%}
-{%- if not entry is ending_with("(digest)") -%}
+{#- The preset marks build and CI tooling " [tooling]" and dev dependencies
+    " [dev]"; AUTO_RELEASE_DEV_DEPS set to empty keeps them, unmarked. -#}
+{%- set tooling = entry is ending_with(" [tooling]") or entry is ending_with(" [dev]") -%}
+{%- set entry = entry | trim_end_matches(pat=" [tooling]") | trim_end_matches(pat=" [dev]") -%}
+{%- set drop_tooling = get_env(name="AUTO_RELEASE_DEV_DEPS_RE", default="") != "" -%}
+{%- if tooling and drop_tooling -%}
+{%- elif not entry is ending_with("(digest)") -%}
 {%- set update = entry | trim_start_matches(pat="- ") -%}
 {%- set update = self::clean(text=update) -%}
 {%- if not self::is_dev(update=update) -%}

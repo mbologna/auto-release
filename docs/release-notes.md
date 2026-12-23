@@ -38,7 +38,10 @@ Dependencies lists what a user of the release runs, each package once:
   appends (`(major)`, `(minor)`, `(patch)`) is dropped. Security merges the same way.
 - **Group commits count as what they list.** A Renovate group commit ("update dependencies
   (maintenance)") counts as the `- <package> from <old> to <new>` lines of its body, which
-  the shared Renovate preset writes; digest pins among them are left out. A group commit
+  the shared Renovate preset writes; digest pins among them are left out, and so are the
+  lines the preset marks ` [tooling]` (pre-commit hooks, GitHub Actions, the copier
+  template, CircleCI and GitLab CI images and includes) or ` [dev]` (dev dependencies),
+  unless `AUTO_RELEASE_DEV_DEPS` is empty, which keeps them unmarked. A group commit
   that lists nothing (made before the preset listed its updates) adds no line: the lock
   file lines say what it changed.
 - **Versions the release ships.** auto-release compares the runtime inputs
