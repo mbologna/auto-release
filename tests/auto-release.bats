@@ -1756,3 +1756,27 @@ minutes_used() {
 	printf '%s\n' "$output" | grep -qxF -- '- one ([!7](https://gitlab.example.com/example/app/-/merge_requests/7))'
 	printf '%s\n' "$output" | grep -qxF -- '- two ([!8](https://gitlab.example.com/example/app/-/merge_requests/8))'
 }
+
+@test "fold: a pull request's supporting commits stay out when it has a user-facing one" {
+	git tag v1.2.3
+	git checkout -q -b topic
+	commit "fix: keep the retry count"
+	commit "docs: describe the retry count"
+	commit "refactor: share the retry loop"
+	commit "test: cover the retry count"
+	git checkout -q main
+	git merge -q --no-ff -m "Merge pull request #12 from example/topic" topic
+	git checkout -q -b docs-only
+	commit "docs: explain the flags"
+	git checkout -q main
+	git merge -q --no-ff -m "Merge pull request #13 from example/docs-only" docs-only
+	commit "refactor: a direct push"
+	run --separate-stderr "$AUTO_RELEASE" plan
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"keep the retry count (#12)"* ]]
+	[[ "$output" != *"describe the retry count"* ]]
+	[[ "$output" != *"share the retry loop"* ]]
+	[[ "$output" != *"cover the retry count"* ]]
+	[[ "$output" == *"explain the flags (#13)"* ]]
+	[[ "$output" == *"a direct push"* ]]
+}
