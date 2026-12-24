@@ -49,7 +49,8 @@ Dependencies lists what a user of the release runs, each package once:
   every package version that changed ("idna from 3.10 to 3.11", "(added)", "(removed)",
   at most 30 per file) and for the base image of each Dockerfile in
   `AUTO_RELEASE_DOCKERFILES` ("python from 3.15.2-slim to 3.15.3-slim", or
-  "python 3.15-slim (new upstream build)" when only its digest moved). A package a commit
+  "python 3.15-slim (new upstream build, 1a2b3c4d5e6f to 6f5e4d3c2b1a)" when only its digest
+  moved, the short digests telling one rebuild from the next). A package a commit
   line already names is not repeated. The formats read are `uv.lock`, `poetry.lock`,
   `requirements*.txt`, `package-lock.json`, `composer.lock` and `go.mod`; other files add
   nothing on their own. This is how lock file refreshes, which are left out as commits,

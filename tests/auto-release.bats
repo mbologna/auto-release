@@ -207,7 +207,7 @@ next_tag() {
 	commit "chore(deps): update docker/php to eacc0d9 (digest)"
 	next_tag
 	[ "$next" = v1.3.2 ]
-	[[ "$output" == *"- php 8.5-cli (new upstream build)"* ]]
+	[[ "$output" == *"- php 8.5-cli (new upstream build, aaaa to bbbb)"* ]]
 	[[ "$output" != *"eacc0d9"* ]]
 }
 
