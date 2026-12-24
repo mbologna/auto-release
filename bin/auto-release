@@ -118,6 +118,7 @@ setup_github() {
 	PUSH_URL="https://x-access-token:${FORGE_TOKEN}@$(url_host "$server")/${repo}.git"
 	COMMIT_URL="${server}/${repo}/commit/"
 	COMPARE_URL="${server}/${repo}/compare/"
+	PR_URL="${server}/${repo}/pull/" PR_MARK="#"
 	REGISTRY_LOGIN="ghcr.io x-access-token"
 }
 
@@ -129,6 +130,7 @@ setup_forgejo() {
 	PUSH_URL="https://x-access-token:${FORGE_TOKEN}@$(url_host "$server")/${repo}.git"
 	COMMIT_URL="${server}/${repo}/commit/"
 	COMPARE_URL="${server}/${repo}/compare/"
+	PR_URL="${server}/${repo}/pulls/" PR_MARK="#"
 	REGISTRY_LOGIN="$(url_host "$server") x-access-token"
 }
 
@@ -138,6 +140,7 @@ setup_gitlab() {
 	PUSH_URL="${CI_SERVER_PROTOCOL:-https}://oauth2:${FORGE_TOKEN}@${CI_SERVER_FQDN:-${CI_SERVER_HOST:?}}/${CI_PROJECT_PATH:?}.git"
 	COMMIT_URL="${CI_PROJECT_URL:?}/-/commit/"
 	COMPARE_URL="${CI_PROJECT_URL}/-/compare/"
+	PR_URL="${CI_PROJECT_URL}/-/merge_requests/" PR_MARK="!"
 	AUTO_RELEASE_IMAGE=${AUTO_RELEASE_IMAGE:-${CI_REGISTRY_IMAGE:-}}
 	REGISTRY_LOGIN=""
 	# The job token reads the project's own registry; no API scope needed.
@@ -148,7 +151,7 @@ setup_gitlab() {
 }
 
 setup_none() {
-	FORGE_TOKEN="" PUSH_URL="" COMMIT_URL="" COMPARE_URL="" REGISTRY_LOGIN=""
+	FORGE_TOKEN="" PUSH_URL="" COMMIT_URL="" COMPARE_URL="" REGISTRY_LOGIN="" PR_URL="" PR_MARK="#"
 }
 
 release_json() {
@@ -996,6 +999,27 @@ dev_names() {
 	fi | tr '[:upper:]' '[:lower:]' | LC_ALL=C sort -u
 }
 
+# " <commit>=<N> ..." for every commit a pull or merge request brought into
+# the range: each first-parent merge names its request, GitHub's "Merge pull
+# request #N", the title of a merge Renovate made ("... (#N)"), Forgejo's
+# "(#N) from", GitLab's "See merge request <path>!N" or "(<path>!N)", and
+# the commits of its second parent are that request's. The notes link the
+# request instead of the commit; a commit pushed without one keeps its link.
+pr_map() {
+	for m in $(git rev-list --first-parent --merges "${LATEST_TAG}..$TARGET"); do
+		git rev-parse -q --verify "$m^2" >/dev/null || continue
+		msg=$(git log -1 --format='%s%n%b' "$m")
+		n=$(printf '%s\n' "$msg" | sed -n -E 's/.*See merge request [^ ]*!([0-9]+).*/\1/p; s/.*\([^ ()]*!([0-9]+)\).*/\1/p' | head -n 1)
+		[ -n "$n" ] || n=$(printf '%s\n' "$msg" | head -n 1 |
+			sed -n -E 's/^Merge pull request #([0-9]+).*/\1/p; s/.*\(#([0-9]+)\)( from .*)?$/\1/p' | head -n 1)
+		[ -n "$n" ] || continue
+		for c in $(git rev-list "$m^1..$m^2"); do
+			printf ' %s=%s' "$c" "$n"
+		done
+	done
+	printf ' '
+}
+
 cliff_config() {
 	if [ -n "${AUTO_RELEASE_CONFIG:-}" ]; then
 		printf '%s' "$AUTO_RELEASE_CONFIG"
@@ -1027,6 +1051,7 @@ cliff() {
 		set -- "$@" --skip-commit "$c"
 	done
 	AUTO_RELEASE_COMMIT_URL=$COMMIT_URL AUTO_RELEASE_DEV_DEPS_RE=$DEV_DEPS \
+		AUTO_RELEASE_PRS=$(pr_map) AUTO_RELEASE_PR_URL=$PR_URL AUTO_RELEASE_PR_MARK=$PR_MARK \
 		AUTO_RELEASE_DEV_NAMES=" $(dev_names | tr '\n' ' ') " NO_COLOR=1 GIT_CLIFF_OFFLINE=true \
 		git-cliff --config "$(cliff_config)" --tag-pattern "$TAG_PATTERN" "$@"
 }

@@ -1717,3 +1717,42 @@ minutes_used() {
 	[ "$status" -ne 0 ]
 	[[ "$output" == *"AUTO_RELEASE_MINUTES_BUDGET_PCT must be a whole number"* ]]
 }
+
+@test "links: a commit links the pull request that merged it, a direct push its commit" {
+	export GITHUB_ACTIONS=true GITHUB_REPOSITORY=example/app GITHUB_TOKEN=secret
+	git tag v1.2.3
+	git checkout -q -b topic
+	commit "feat: add the flag"
+	commit "fix: name the flag"
+	commit "chore(deps): update requests from 2.32.0 to 2.33.0"
+	commit "chore(deps): update requests from 2.33.0 to 2.34.0"
+	git checkout -q main
+	git merge -q --no-ff -m "Merge pull request #12 from example/topic" topic
+	commit "fix: a direct push"
+	run --separate-stderr "$AUTO_RELEASE" plan
+	[ "$status" -eq 0 ]
+	printf '%s\n' "$output" | grep -qxF -- '- add the flag ([#12](https://github.com/example/app/pull/12))'
+	printf '%s\n' "$output" | grep -qxF -- '- name the flag ([#12](https://github.com/example/app/pull/12))'
+	printf '%s\n' "$output" | grep -qxF -- '- update requests from 2.32.0 to 2.34.0 ([#12](https://github.com/example/app/pull/12))'
+	sha=$(git rev-parse HEAD)
+	printf '%s\n' "$output" | grep -qxF -- "- a direct push ([${sha:0:7}](https://github.com/example/app/commit/$sha))"
+}
+
+@test "links: a GitLab merge request, from its merge commit's body or subject" {
+	export GITLAB_CI=true CI_API_V4_URL=https://gitlab.example.com/api/v4 CI_PROJECT_ID=1
+	export CI_PROJECT_PATH=example/app CI_PROJECT_URL=https://gitlab.example.com/example/app
+	export CI_SERVER_FQDN=gitlab.example.com
+	git tag v1.2.3
+	git checkout -q -b one
+	commit "feat: one"
+	git checkout -q main
+	git merge -q --no-ff -m "$(printf "Merge branch 'one' into 'main'\n\nfeat: one\n\nSee merge request example/app!7")" one
+	git checkout -q -b two
+	commit "fix: two"
+	git checkout -q main
+	git merge -q --no-ff -m "Merge request 'fix: two' (example/app!8) from two into main" two
+	run --separate-stderr "$AUTO_RELEASE" plan
+	[ "$status" -eq 0 ]
+	printf '%s\n' "$output" | grep -qxF -- '- one ([!7](https://gitlab.example.com/example/app/-/merge_requests/7))'
+	printf '%s\n' "$output" | grep -qxF -- '- two ([!8](https://gitlab.example.com/example/app/-/merge_requests/8))'
+}

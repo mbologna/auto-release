@@ -25,8 +25,14 @@ Commits since the last tag are grouped, newest first within each group, in this 
 9. Documentation: `docs`.
 
 Each line shows the scope in bold (except `deps` and `security`), the first line of the
-message and a link to the commit. The notes end with a compare link from the last tag to
-the new one.
+message and a link to the pull request (GitHub, Forgejo: `#N`) or merge request (GitLab:
+`!N`) that brought the commit in, which has its description, the whole diff and its CI.
+auto-release reads the request from the merge commit on the default branch (GitHub's
+`Merge pull request #N`, a Renovate merge titled `… (#N)`, Forgejo's `(#N) from`, GitLab's
+`See merge request <path>!N` or `(<path>!N)`), so it needs no forge API. A commit pushed
+without a request links the commit itself. A request with several commits gives several
+lines, one per commit, each in its type's group: one pull request can hold a feature and a
+fix. The notes end with a compare link from the last tag to the new one.
 
 ## Dependencies: what ships, once
 
@@ -34,7 +40,7 @@ Dependencies lists what a user of the release runs, each package once:
 
 - **One line per dependency.** Updates of the same dependency ("update X from A to B")
   merge into one line from the oldest version to the newest, linking every commit behind
-  it, so a package bumped twice reads "from 2.32.0 to 2.34.0". The update type Renovate
+  it (each request once), so a package bumped twice reads "from 2.32.0 to 2.34.0". The update type Renovate
   appends (`(major)`, `(minor)`, `(patch)`) is dropped. Security merges the same way.
 - **Group commits count as what they list.** A Renovate group commit ("update dependencies
   (maintenance)") counts as the `- <package> from <old> to <new>` lines of its body, which
