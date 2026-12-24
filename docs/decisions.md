@@ -247,6 +247,32 @@ and releases are cut from branches, so that run must not tag again.
 On GitHub, the run writes `released` and `tag` to `GITHUB_OUTPUT` and the notes to the job
 summary.
 
+## Release notes: lines that link their pull request
+
+**Link the request, not the commit** (3.1.0, 2026-12-24). A note line linked its commit, and
+pull requests merge with a merge commit, so a feature built over four commits read as four
+unrelated lines. Each line now links the pull or merge request that brought its commit in,
+found from the merge commit on the default branch with no forge API call
+([release-notes.md](release-notes.md)). One line per commit stays: a request can hold a
+feature and a fix, and the types decide the groups and the version bump.
+
+**Fold a request's supporting commits** (3.2.0, 2026-12-24). With the requests linked, the
+lines a request's supporting commits left beside its feature or fix stood out. Calibrated on
+the releases of every repository using auto-release that day: 76 requests in 60 of about
+600 releases mixed a user-facing line with supporting ones, 176 supporting lines in all.
+Tests and coverage gates 21 (`raise the coverage floor to 92%`), refactors 31 (`drop dead
+client code and share the parsing helpers`), documentation 55 (`link the related projects
+and the plugin's service filter`), and other chores 69. toggl-insights v3.2.1 (#80) listed
+two fixes and a performance change, then four supporting lines linking the same #80.
+
+Three ways were weighed: keep every line; fold only tests and refactors, which removes about
+a third of the noise; fold every supporting commit of a request that has a user-facing one.
+The owner chose the last. Its cost: among the "other chores" were a few user-visible
+changes typed as chores (a removed command, a dropped example), which fold away with the
+rest. The rule that follows is on the commit, not the notes: a change a user notices is a
+`feat`, a `fix` or a `feat!`, never a `chore` or a `refactor`. A request made only of
+supporting commits keeps its lines, so a documentation pull request still shows.
+
 ## Why not an existing tool
 
 - [release-please](https://github.com/googleapis/release-please) (releases from Conventional
