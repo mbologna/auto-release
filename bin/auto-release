@@ -587,7 +587,8 @@ dependency_lines() {
 
 # The base image of each Dockerfile (AUTO_RELEASE_DOCKERFILES) that changed
 # since a tag: "python from 3.15.2-slim to 3.15.3-slim", or, when only its
-# digest moved, "python 3.15-slim (new upstream build)".
+# digest moved, "python 3.15-slim (new upstream build, 1a2b3c4d5e6f to
+# 6f5e4d3c2b1a)": the digests tell one rebuild from the next.
 base_image_changes() {
 	for df in $(dockerfiles); do
 		df=${df#./}
@@ -596,11 +597,17 @@ base_image_changes() {
 		old=$(git show "$1:./$df" | dockerfile_base 2>/dev/null) || continue
 		new=$(git show "$TARGET:./$df" | dockerfile_base 2>/dev/null) || continue
 		[ -n "$old" ] && [ -n "$new" ] && [ "$old" != "$new" ] || continue
+		old_digest="" new_digest=""
+		case $old in *@sha256:*) old_digest=${old##*@sha256:} ;; esac
+		case $new in *@sha256:*) new_digest=${new##*@sha256:} ;; esac
 		old=${old%%@*} new=${new%%@*}
 		if [ "$old" = "$new" ]; then
-			name=${new##*/} version=""
+			name=${new##*/} version="" digests=""
 			case $name in *:*) version=" ${name#*:}" ;; esac
-			printf '%s%s (new upstream build)\n' "${name%%:*}" "$version"
+			if [ -n "$old_digest" ] && [ -n "$new_digest" ]; then
+				digests=$(printf ', %.12s to %.12s' "$old_digest" "$new_digest")
+			fi
+			printf '%s%s (new upstream build%s)\n' "${name%%:*}" "$version" "$digests"
 			continue
 		fi
 		old_repo=${old%:*} new_repo=${new%:*}
