@@ -1020,6 +1020,34 @@ pr_map() {
 	printf ' '
 }
 
+# Whether a commit changes something for a user: a feat, fix, perf or revert,
+# a security or dependency update, or a breaking change.
+user_facing() {
+	git log -1 --format='%s%n%b' "$1" |
+		grep -qE '^(feat|fix|perf|revert)(\([^)]*\))?!?:|^[a-z]+\(security\)|^[a-z]+(\([^)]*\))?!:|^BREAKING[ -]CHANGE:|^(fix|chore|build)\(deps\)'
+}
+
+# The supporting commits (docs, refactor, test, style, chore, build) of every
+# pull or merge request that also has a user-facing commit, one per line: the
+# request's link already leads to them, so they stay out of the notes. A
+# request made only of supporting commits keeps its lines. pr_map's output in.
+folded_commits() {
+	for n in $(printf '%s' "$1" | tr ' ' '\n' | grep . | sed 's/.*=//' | sort -u); do
+		commits=$(printf '%s' "$1" | tr ' ' '\n' | sed -n "s/=$n\$//p")
+		has_user=false
+		for c in $commits; do
+			if user_facing "$c"; then
+				has_user=true
+				break
+			fi
+		done
+		[ "$has_user" = true ] || continue
+		for c in $commits; do
+			user_facing "$c" || printf '%s\n' "$c"
+		done
+	done
+}
+
 cliff_config() {
 	if [ -n "${AUTO_RELEASE_CONFIG:-}" ]; then
 		printf '%s' "$AUTO_RELEASE_CONFIG"
@@ -1050,8 +1078,12 @@ cliff() {
 		[ -z "$(printf '%s\n' "$files" | runtime_paths)" ] || continue
 		set -- "$@" --skip-commit "$c"
 	done
+	prs=$(pr_map)
+	for c in $(folded_commits "$prs"); do
+		set -- "$@" --skip-commit "$c"
+	done
 	AUTO_RELEASE_COMMIT_URL=$COMMIT_URL AUTO_RELEASE_DEV_DEPS_RE=$DEV_DEPS \
-		AUTO_RELEASE_PRS=$(pr_map) AUTO_RELEASE_PR_URL=$PR_URL AUTO_RELEASE_PR_MARK=$PR_MARK \
+		AUTO_RELEASE_PRS=$prs AUTO_RELEASE_PR_URL=$PR_URL AUTO_RELEASE_PR_MARK=$PR_MARK \
 		AUTO_RELEASE_DEV_NAMES=" $(dev_names | tr '\n' ' ') " NO_COLOR=1 GIT_CLIFF_OFFLINE=true \
 		git-cliff --config "$(cliff_config)" --tag-pattern "$TAG_PATTERN" "$@"
 }

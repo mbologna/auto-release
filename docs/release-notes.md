@@ -32,7 +32,12 @@ auto-release reads the request from the merge commit on the default branch (GitH
 `See merge request <path>!N` or `(<path>!N)`), so it needs no forge API. A commit pushed
 without a request links the commit itself. A request with several commits gives several
 lines, one per commit, each in its type's group: one pull request can hold a feature and a
-fix. The notes end with a compare link from the last tag to the new one.
+fix. When a request has a user-facing commit (a feature, fix, performance change, revert,
+security or dependency update, or a breaking change), its supporting commits (docs,
+refactor, test, style, chore, build) stay out: they only served that change, and the
+request's link leads to them. A request made only of supporting commits keeps its lines,
+so a documentation pull request still shows. A user-visible change typed as a chore (a
+removed command, say) is folded away with them: type it `feat`, `fix` or `feat!`. The notes end with a compare link from the last tag to the new one.
 
 ## Dependencies: what ships, once
 
