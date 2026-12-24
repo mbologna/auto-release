@@ -7,9 +7,18 @@
 [changelog]
 # Groups sort by name, so each starts with a hidden order number.
 body = """
+{#- A commit links the pull or merge request that brought it in (auto-release
+    passes " <commit>=<N> ..." as AUTO_RELEASE_PRS), else the commit itself. -#}
 {%- macro link(commit) -%}
 {%- set commit_url = get_env(name="AUTO_RELEASE_COMMIT_URL", default="") -%}
-{%- if commit_url %}[{{ commit.id | truncate(length=7, end="") }}]({{ commit_url }}{{ commit.id }}){% else %}{{ commit.id | truncate(length=7, end="") }}{% endif -%}
+{%- set prs = get_env(name="AUTO_RELEASE_PRS", default="") -%}
+{%- set pr_url = get_env(name="AUTO_RELEASE_PR_URL", default="") -%}
+{%- set pr_mark = get_env(name="AUTO_RELEASE_PR_MARK", default="#") -%}
+{%- set key = " " ~ commit.id ~ "=" -%}
+{%- if prs is containing(key) -%}
+{%- set n = prs | split(pat=key) | last | split(pat=" ") | first -%}
+{%- if pr_url %}[{{ pr_mark }}{{ n }}]({{ pr_url }}{{ n }}){% else %}{{ pr_mark }}{{ n }}{% endif -%}
+{%- elif commit_url %}[{{ commit.id | truncate(length=7, end="") }}]({{ commit_url }}{{ commit.id }}){% else %}{{ commit.id | truncate(length=7, end="") }}{% endif -%}
 {%- endmacro -%}
 {%- macro line(commit) -%}
 - {% if commit.scope and commit.scope not in ["deps", "security"] %}**{{ commit.scope }}:** {% endif %}{{ commit.message | split(pat="\n") | first | trim }} ({{ self::link(commit=commit) }})
@@ -95,16 +104,17 @@ body = """
 {%- set to_version = subject | split(pat=" to ") | last -%}
 {%- set subject = key ~ " from " ~ from_version ~ " to " ~ to_version -%}
 {%- endif %}
-- {{ subject }} (
-{%- set_global first_link = true -%}
+{#- Each request once: two commits of one request give one link. -#}
+{%- set_global links = [] -%}
 {%- for commit in commits -%}
 {%- if commit.id in ids -%}
-{%- if not first_link %}, {% endif -%}
-{%- set_global first_link = false -%}
-{{ self::link(commit=commit) }}
+{%- set this_link = self::link(commit=commit) -%}
+{%- if this_link not in links -%}
+{%- set_global links = links | concat(with=this_link) -%}
 {%- endif -%}
-{%- endfor -%}
-)
+{%- endif -%}
+{%- endfor %}
+- {{ subject }} ({{ links | join(sep=", ") }})
 {%- endif -%}
 {%- endfor -%}
 {%- endmacro -%}
